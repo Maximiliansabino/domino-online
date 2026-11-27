@@ -965,3 +965,10 @@ $('#menu-public').onclick = () => {
   });
   $('#menu').classList.add('hidden');
 };
+// "Sala pública" vem ligada; a escolha de cada pessoa fica lembrada no aparelho
+{
+  const cp = $('#create-public');
+  const saved = store.get('domino.public');
+  if (saved !== null) cp.checked = !!saved;
+  cp.onchange = () => store.set('domino.public', cp.checked);
+}

@@ -7,7 +7,7 @@ com até 4 pessoas. Funciona no celular e no computador.
   (nenhum jogador vê a mão do outro).
 - **Salas** com código e link de convite (copiar, WhatsApp, compartilhar), bots para
   completar a mesa, chat e reações rápidas.
-- **Salas públicas**: quem cria escolhe se a sala é pública (ao criar, no lobby ou no menu durante o jogo). A tela inicial mostra as salas públicas ao vivo, com lugares, plateia e placar, e botões para entrar ou assistir. Salas privadas só por link ou código.
+- **Salas públicas**: a sala é pública por padrão e quem cria pode torná-la privada (ao criar, no lobby ou no menu durante o jogo). A tela inicial mostra as salas públicas ao vivo, com lugares, plateia e placar, e botões para entrar ou assistir. Salas privadas só por link ou código.
 - **Plateia**: quem entra com a partida rolando (ou com a mesa cheia, ou clicando "Só assistir") fica assistindo ao vivo, sem ver as pedras de ninguém. Pode conversar no chat, sentar quando vagar um lugar no lobby ou assumir no meio da partida o lugar de quem saiu.
 - **Reconexão**: recarregar a página volta para o mesmo lugar. Quem cai por mais de 30s tem a
   vez jogada por um bot até voltar.
