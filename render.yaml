@@ -11,3 +11,6 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
+      # chave das cópias de segurança das salas (gerada uma vez pelo Render)
+      - key: ROOM_SECRET
+        generateValue: true

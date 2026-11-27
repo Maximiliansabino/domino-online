@@ -15,6 +15,68 @@ const OFFLINE_AUTOPLAY_MS = 30000; // jogador desconectado há 30s: o bot joga p
 const NEXT_ROUND_MS = 9000;
 const ROOM_IDLE_MS = 30 * 60 * 1000;
 const BOT_NAMES = ['Zé Bot', 'Dona Bot', 'Seu Bot', 'Bot da Esquina'];
+const SNAPSHOT_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+
+// ---------------- cópia de segurança das salas ----------------
+// O Render reinicia o servidor a cada deploy e quando ele "dorme", e as salas
+// vivem só na memória. Por isso cada cliente recebe uma cópia CRIPTOGRAFADA do
+// estado da sala (AES-256-GCM). Se o servidor reiniciar, o primeiro jogador que
+// reconectar devolve a cópia e a sala volta exatamente de onde parou. Ninguém
+// consegue ler (nem alterar) as mãos dos outros a partir dessa cópia.
+// ROOM_SECRET vem do Render (render.yaml gera um valor fixo); sem ela, uma chave
+// aleatória é usada e a restauração só funciona enquanto o processo estiver vivo.
+const SNAP_KEY = crypto.createHash('sha256')
+  .update(process.env.ROOM_SECRET || crypto.randomBytes(32).toString('hex'))
+  .digest();
+if (!process.env.ROOM_SECRET) console.warn('ROOM_SECRET não definida: salas não sobrevivem a reinícios.');
+
+function sealSnapshot(room) {
+  const data = {
+    v: 1,
+    at: Date.now(),
+    code: room.code,
+    hostPid: room.hostPid,
+    chat: room.chat.slice(-20),
+    seats: room.seats.map(({ pid, token, name, isBot, replacedHuman }) => ({ pid, token, name, isBot, replacedHuman })),
+    spectators: room.spectators.map(({ pid, token, name }) => ({ pid, token, name })),
+    game: room.game ? room.game.toJSON() : null,
+  };
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', SNAP_KEY, iv);
+  const body = Buffer.concat([c.update(JSON.stringify(data), 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), body]).toString('base64url');
+}
+
+function openSnapshot(blob) {
+  try {
+    const buf = Buffer.from(String(blob), 'base64url');
+    if (buf.length < 29 || buf.length > 200000) return null;
+    const d = crypto.createDecipheriv('aes-256-gcm', SNAP_KEY, buf.subarray(0, 12));
+    d.setAuthTag(buf.subarray(12, 28));
+    const json = Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString('utf8');
+    const data = JSON.parse(json);
+    if (data.v !== 1 || Date.now() - data.at > SNAPSHOT_MAX_AGE_MS) return null;
+    return data;
+  } catch {
+    return null; // chave diferente, adulterada ou corrompida
+  }
+}
+
+function restoreRoom(data) {
+  const room = {
+    code: data.code,
+    seats: data.seats.map((s) => ({ ...s, online: !!s.isBot, socketId: null, offlineSince: s.isBot ? null : Date.now() })),
+    spectators: data.spectators.map((s) => ({ ...s, online: false, socketId: null, offlineSince: Date.now() })),
+    hostPid: data.hostPid,
+    game: data.game ? DominoGame.fromJSON(data.game) : null,
+    timers: new Set(),
+    chat: data.chat || [],
+    lastActive: Date.now(),
+  };
+  rooms.set(room.code, room);
+  addChat(room, null, 'O servidor reiniciou, mas a sala foi restaurada. ✔');
+  return room;
+}
 
 const app = express();
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0 }));
@@ -66,6 +128,7 @@ function broadcast(room) {
     spectators: room.spectators.map((s) => ({ pid: s.pid, name: s.name, online: s.online })),
     status: room.game ? 'playing' : 'lobby',
     chat: room.chat.slice(-20),
+    snap: sealSnapshot(room),
   };
   room.seats.forEach((s, i) => {
     if (!s.socketId) return;
@@ -165,9 +228,17 @@ io.on('connection', (socket) => {
     broadcast(r);
   });
 
-  socket.on('join', ({ code, name, token, watch } = {}, cb) => {
+  socket.on('join', ({ code, name, token, watch, snap } = {}, cb) => {
     if (room) return fail(cb, 'Você já está em uma sala.');
-    const r = rooms.get(String(code || '').toUpperCase().trim());
+    const wanted = String(code || '').toUpperCase().trim();
+    let r = rooms.get(wanted);
+    if (!r && token && snap) {
+      // servidor reiniciou: restaura a sala a partir da cópia criptografada
+      const data = openSnapshot(snap);
+      const known = data && data.code === wanted &&
+        [...data.seats.filter((s) => !s.isBot), ...data.spectators].some((s) => s.token === token);
+      if (known) r = restoreRoom(data);
+    }
     if (!r) return fail(cb, 'Sala não encontrada. Confira o código.');
     // reconexão (jogador ou espectador)
     const existing = token && [...r.seats.filter((s) => !s.isBot), ...r.spectators].find((s) => s.token === token);

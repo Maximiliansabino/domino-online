@@ -116,3 +116,25 @@ test('pontuação de batida: carroça, lá-e-lô e cruzada', () => {
   assert.strictEqual(g.roundOver.kind, 'cruzada');
   assert.strictEqual(g.scores[0], 4);
 });
+
+test('salvar e restaurar no meio da partida continua exatamente igual', () => {
+  const a = new DominoGame(3, { seed: 99 });
+  const step = (g) => {
+    if (g.roundOver) return g.nextRound();
+    const mv = chooseMove(g, g.turn);
+    return mv.type === 'draw' ? g.draw(g.turn) : g.play(g.turn, mv.id, mv.side);
+  };
+  for (let i = 0; i < 25; i++) step(a);
+  const b = DominoGame.fromJSON(JSON.parse(JSON.stringify(a)));
+  assert.strictEqual(JSON.stringify(b), JSON.stringify(a));
+  // jogadas determinísticas (1ª opção) nos dois: estados seguem idênticos, inclusive o embaralhamento
+  const det = (g) => {
+    if (g.gameOver) return;
+    if (g.roundOver) return g.nextRound();
+    const o = g.playable(g.turn)[0];
+    return o ? g.play(g.turn, o.id, o.sides[0]) : g.draw(g.turn);
+  };
+  for (let i = 0; i < 200; i++) { det(a); det(b); }
+  assert.strictEqual(JSON.stringify(b), JSON.stringify(a));
+  assertInvariant(b);
+});

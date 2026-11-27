@@ -29,14 +29,19 @@ const ALL_TILES = makeTiles();
 const TILE_BY_ID = new Map(ALL_TILES.map((t) => [t.id, t]));
 
 /** Gerador pseudoaleatório com seed (mulberry32), próprio do baralho. */
+function mulberryStep(state) {
+  const s = (state + 0x6d2b79f5) >>> 0;
+  let t = s;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return { state: s, value: ((t ^ (t >>> 14)) >>> 0) / 4294967296 };
+}
 function makeRng(seed) {
   let s = seed >>> 0;
   return function rng() {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = s;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    const r = mulberryStep(s);
+    s = r.state;
+    return r.value;
   };
 }
 
@@ -64,7 +69,7 @@ class DominoGame {
     this.teamMode = numPlayers === 4;
     this.numTeams = this.teamMode ? 2 : numPlayers;
     this.targetScore = opts.targetScore ?? 6;
-    this.rng = makeRng(opts.seed ?? (Math.random() * 2 ** 32) >>> 0);
+    this.rngState = (opts.seed ?? Math.random() * 2 ** 32) >>> 0; // estado salvo junto com o jogo
     this.scores = new Array(this.numTeams).fill(0);
     this.roundNumber = 0;
     this.lastWinner = null; // índice do jogador que venceu a última rodada
@@ -73,13 +78,30 @@ class DominoGame {
     this.startRound();
   }
 
+  random() {
+    const r = mulberryStep(this.rngState);
+    this.rngState = r.state;
+    return r.value;
+  }
+
+  /** Estado completo (para salvar e restaurar depois de um reinício do servidor). */
+  toJSON() {
+    return { ...this };
+  }
+
+  static fromJSON(data) {
+    const g = Object.create(DominoGame.prototype);
+    Object.assign(g, JSON.parse(JSON.stringify(data)));
+    return g;
+  }
+
   teamOf(p) {
     return this.teamMode ? p % 2 : p;
   }
 
   startRound() {
     this.roundNumber++;
-    const deck = shuffle(ALL_TILES.map((t) => t.id), this.rng);
+    const deck = shuffle(ALL_TILES.map((t) => t.id), () => this.random());
     this.hands = [];
     for (let p = 0; p < this.n; p++) this.hands.push(deck.splice(0, HAND_SIZE));
     this.boneyard = this.teamMode ? [] : deck;

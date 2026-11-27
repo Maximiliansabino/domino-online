@@ -52,9 +52,13 @@ uniformidade do embaralhamento.
 
 Observações do plano free do Render:
 - O serviço "dorme" depois de 15 minutos sem acesso; o primeiro acesso depois disso demora
-  uns 30-60s para acordar.
-- As salas ficam na memória: se o serviço reiniciar ou dormir, as salas abertas somem (os
-  jogadores veem um aviso e podem criar outra).
+  uns 30-60s para acordar. Enquanto alguém está numa sala, o jogo faz um acesso a cada
+  4 minutos para mantê-lo acordado.
+- O servidor reinicia a cada deploy (e quando acorda). As salas ficam na memória, mas cada
+  jogador recebe uma cópia **criptografada** (AES-256-GCM) do estado da sala; quando o
+  primeiro jogador reconecta, a sala e a partida voltam exatamente de onde pararam. A chave
+  é a variável `ROOM_SECRET`, que o `render.yaml` gera uma vez no Render. Ninguém consegue
+  ler nem alterar as mãos dos outros a partir da cópia.
 
 ## Estrutura
 

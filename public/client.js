@@ -20,6 +20,22 @@ const tabStore = {
   del(k) { try { sessionStorage.removeItem(k); } catch { /* sem storage */ } },
 };
 let session = tabStore.get('domino.session'); // {code, token}
+// Cópia de segurança (criptografada pelo servidor) para restaurar a sala se o
+// servidor reiniciar. Também fica no localStorage: no celular o navegador às vezes
+// descarta a aba em segundo plano e perde o sessionStorage.
+{
+  const last = store.get('domino.last');
+  const urlCode = (new URLSearchParams(location.search).get('sala') || '').toUpperCase();
+  if (!session && last && last.code === urlCode && Date.now() - (last.at || 0) < 12 * 3600 * 1000) {
+    session = { code: last.code, token: last.token };
+    tabStore.set('domino.session', session);
+  }
+}
+let snap = tabStore.get('domino.snap') || (store.get('domino.last') || {}).snap || null;
+function forgetSession() {
+  session = null; snap = null;
+  tabStore.del('domino.session'); tabStore.del('domino.snap'); store.del('domino.last');
+}
 let state = null;
 let selected = null; // id da pedra selecionada quando encaixa nas duas pontas
 let lastSeq = 0;
@@ -211,7 +227,7 @@ setInviteMode(!!inviteCode && !(session && session.code === inviteCode));
 function leaveRoom() {
   socket.emit('leave', {}, () => {});
   session = null; state = null;
-  tabStore.del('domino.session');
+  forgetSession();
   history.replaceState(null, '', '/');
   setInviteMode(false);
   closeModals();
@@ -222,9 +238,10 @@ function leaveRoom() {
 socket.on('connect', () => {
   $('#conn').classList.add('hidden');
   if (session) {
-    socket.emit('join', { code: session.code, token: session.token, name: store.get('domino.name') }, (res) => {
+    const restoring = !!snap;
+    socket.emit('join', { code: session.code, token: session.token, name: store.get('domino.name'), snap }, (res) => {
       if (!res.ok) {
-        tabStore.del('domino.session'); session = null;
+        forgetSession();
         $('#home-error').textContent = res.error === 'Sala não encontrada. Confira o código.'
           ? 'A sala anterior não existe mais (o servidor pode ter reiniciado).'
           : res.error;
@@ -236,7 +253,7 @@ socket.on('connect', () => {
 });
 socket.on('disconnect', () => { if (session) $('#conn').classList.remove('hidden'); });
 socket.on('kicked', () => {
-  tabStore.del('domino.session'); session = null; state = null;
+  forgetSession(); state = null;
   history.replaceState(null, '', '/');
   setInviteMode(false);
   show('screen-home');
@@ -246,6 +263,11 @@ socket.on('kicked', () => {
 socket.on('state', (s) => {
   const wasPlaying = state && state.status === 'playing';
   state = s;
+  if (s.snap && session && s.code === session.code) {
+    snap = s.snap;
+    tabStore.set('domino.snap', snap);
+    store.set('domino.last', { code: session.code, token: session.token, snap, at: Date.now() });
+  }
   if (s.status === 'lobby') {
     if (wasPlaying) closeModals();
     lastSeq = 0; prevHand = new Set();
@@ -508,6 +530,64 @@ function boardItems(g, newId) {
   return items;
 }
 
+/**
+ * Serpentina conectada: a corrente vai da ponta esquerda para a direita; quando a
+ * fileira acaba, a pedra da curva fica em pé e a próxima fileira volta no sentido
+ * contrário, logo abaixo dela. Carroças ficam atravessadas (em pé) no meio da fileira.
+ * Retorna posições em px (x pode ser negativo; minX corrige).
+ */
+function snakeLayout(items, u, W) {
+  const g = Math.max(2, Math.round(u * 0.08));
+  const placed = [];
+  let dir = 1;
+  let cy = u; // centro da fileira atual
+  let x = 0; // indo para a direita: borda esquerda da próxima pedra
+  let xr = 0; // indo para a esquerda: borda direita da próxima pedra
+  let afterTurn = false;
+  const usableW = Math.max(W, 4 * u);
+  for (const it of items) {
+    // logo depois da curva a carroça vai deitada para não bater na pedra em pé
+    const asDouble = it.double && !afterTurn;
+    const w = asDouble ? u : 2 * u;
+    if (dir === 1) {
+      if (x + w <= usableW - u - g || placed.length === 0) {
+        placed.push(asDouble
+          ? { it, x, y: cy - u, orient: 'v', flip: false }
+          : { it, x, y: cy - u / 2, orient: 'h', flip: false });
+        x += w + g;
+        afterTurn = false;
+      } else {
+        placed.push({ it, x, y: cy - u / 2, orient: 'v', flip: false });
+        xr = x + u;
+        cy += 2 * u + g;
+        dir = -1;
+        afterTurn = true;
+      }
+    } else if (xr - w >= u + g) {
+      placed.push(asDouble
+        ? { it, x: xr - u, y: cy - u, orient: 'v', flip: false }
+        : { it, x: xr - w, y: cy - u / 2, orient: 'h', flip: true });
+      xr -= w + g;
+      afterTurn = false;
+    } else {
+      placed.push({ it, x: xr - u, y: cy - u / 2, orient: 'v', flip: false });
+      x = xr - u;
+      cy += 2 * u + g;
+      dir = 1;
+      afterTurn = true;
+    }
+  }
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of placed) {
+    const pw = p.orient === 'v' ? u : 2 * u;
+    const ph = p.orient === 'v' ? 2 * u : u;
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x + pw);
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y + ph);
+  }
+  for (const p of placed) p.y -= minY;
+  return { placed, u, minX, w: Math.ceil(maxX - minX), h: Math.ceil(maxY - minY) };
+}
+
 function renderBoard(newId) {
   const g = state.game;
   const board = $('#board');
@@ -520,51 +600,42 @@ function renderBoard(newId) {
     return;
   }
   const items = boardItems(g, newId);
-  const W = board.clientWidth - 4;
-  const H = board.clientHeight - 4;
-  const GAP = 3, ROWGAP = 6;
-  let rows = null, u = 44;
-  for (u = 46; u >= 10; u -= 2) {
-    rows = [];
-    let cur = [], w = 0;
-    for (const it of items) {
-      const iw = it.double ? u : 2 * u;
-      if (cur.length && w + iw > W) { rows.push(cur); cur = []; w = 0; }
-      cur.push(it); w += iw + GAP;
-    }
-    if (cur.length) rows.push(cur);
-    const totalH = rows.reduce((s, r) => s + (r.some((x) => x.double) ? 2 * u : u), 0) + (rows.length - 1) * ROWGAP;
-    if (totalH <= H) break;
+  const W = board.clientWidth - 8;
+  const H = board.clientHeight - 8;
+  let lay = null;
+  // pedra no máximo ~1/9 da largura: cabem ao menos ~4 por fileira (menos curvas)
+  const maxU = Math.max(12, Math.min(46, Math.floor(W / 9)));
+  for (let u = maxU; u >= 10; u -= 2) {
+    lay = snakeLayout(items, u, W);
+    if (lay.h <= H && lay.w <= W) break;
   }
+  const u = lay.u;
   board.style.setProperty('--u', `${u}px`);
-  const rowW = (row) => row.reduce((s, it) => s + (it.double ? u : 2 * u) + GAP, -GAP);
   const inner = document.createElement('div');
   inner.className = 'board-inner';
-  inner.style.width = `${Math.max(...rows.map(rowW)) + 2}px`;
+  inner.style.width = `${lay.w}px`;
+  inner.style.height = `${lay.h}px`;
   board.appendChild(inner);
-  rows.forEach((row, ri) => {
-    const rev = ri % 2 === 1;
-    const div = document.createElement('div');
-    div.className = `board-row${rev ? ' rev' : ''}`;
-    for (const it of row) {
-      let el;
-      if (it.ghost) {
-        el = document.createElement('button');
-        el.className = 'ghost';
-        el.style.width = `${2 * u}px`; el.style.height = `${u}px`;
-        el.textContent = it.label;
-        el.setAttribute('aria-label', `Jogar na ponta ${it.ghost === 'L' ? 'esquerda' : 'direita'} (${it.label})`);
-        el.onclick = () => playSelected(it.ghost);
-      } else if (it.double) {
-        el = makeTile(it.left, it.right, 'v');
-      } else {
-        el = makeTile(it.left, it.right, 'h', { flip: rev });
-      }
-      if (it.isNew) el.classList.add('new');
-      div.appendChild(el);
+  for (const pl of lay.placed) {
+    const it = pl.it;
+    let el;
+    if (it.ghost) {
+      el = document.createElement('button');
+      el.className = 'ghost';
+      el.style.width = `${pl.orient === 'v' ? u : 2 * u}px`;
+      el.style.height = `${pl.orient === 'v' ? 2 * u : u}px`;
+      el.textContent = it.label;
+      el.setAttribute('aria-label', `Jogar na ponta ${it.ghost === 'L' ? 'esquerda' : 'direita'} (${it.label})`);
+      el.onclick = () => playSelected(it.ghost);
+    } else {
+      el = makeTile(it.left, it.right, pl.orient, { flip: pl.flip });
     }
-    inner.appendChild(div);
-  });
+    el.style.position = 'absolute';
+    el.style.left = `${pl.x - lay.minX}px`;
+    el.style.top = `${pl.y}px`;
+    if (it.isNew) el.classList.add('new');
+    inner.appendChild(el);
+  }
   $('#ends-hint').textContent = `pontas: ${g.ends.left} e ${g.ends.right}`;
 }
 
@@ -821,3 +892,13 @@ $$('[data-open-theme]').forEach((b) => (b.onclick = () => {
 }));
 $('[data-close-theme]').onclick = () => $('#theme-modal').classList.add('hidden');
 $('#theme-modal').addEventListener('click', (e) => e.target.id === 'theme-modal' && $('#theme-modal').classList.add('hidden'));
+
+// Mantém o servidor do Render acordado enquanto alguém está numa sala
+// (o plano gratuito "dorme" após 15 min sem tráfego e apaga as salas da memória).
+setInterval(() => {
+  if (session && document.visibilityState === 'visible') fetch('/healthz', { cache: 'no-store' }).catch(() => {});
+}, 4 * 60 * 1000);
+// Ao voltar para o app no celular, reconecta na hora em vez de esperar o timeout.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && session && !socket.connected) socket.connect();
+});

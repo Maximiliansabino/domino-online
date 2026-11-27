@@ -297,7 +297,7 @@ h2 { font-family: 'Fredoka', sans-serif; margin: 4px 0 0; font-size: 1.25rem; }
   display: flex; flex-direction: column; justify-content: center; align-items: stretch; gap: 6px;
   overflow: hidden;
 }
-.board-inner { display: flex; flex-direction: column; gap: 6px; margin: 0 auto; max-width: 100%; }
+.board-inner { position: relative; margin: 0 auto; flex: none; }
 .board-row { display: flex; align-items: center; gap: 3px; }
 .board-row.rev { flex-direction: row-reverse; }
 .board .tile.new { animation: drop .38s cubic-bezier(.34,1.56,.64,1); }
@@ -413,6 +413,24 @@ h2 { font-family: 'Fredoka', sans-serif; margin: 4px 0 0; font-size: 1.25rem; }
   .opponent { max-width: 160px; }
   .opponent .backs { --u: 11px; max-width: 160px; }
   .pos-left .backs, .pos-right .backs { max-width: 80px; }
+}
+/* celular: adversários numa faixa em cima, mesa com a largura toda */
+@media (max-width: 600px) {
+  .table {
+    grid-template-columns: 1fr auto 1fr;
+    grid-template-rows: auto 1fr;
+    grid-template-areas: "left top right" "board board board";
+    padding: 6px 6px 4px;
+  }
+  .pos-left, .pos-right, .pos-top { align-self: start; justify-self: center; }
+  .opponent { padding: 4px 6px; max-width: 110px; gap: 2px; }
+  .opponent .who { font-size: .78rem; }
+  .opponent .avatar { width: 22px; height: 22px; font-size: .7rem; }
+  .opponent .backs { --u: 7px; max-width: 90px; }
+  .pos-left .backs, .pos-right .backs { max-width: 90px; }
+  .opponent .count { font-size: .68rem; }
+  .partner-tag { font-size: .58rem; }
+  .ends-hint { bottom: 2px; }
 }
 @media (max-height: 560px) {
   .hand { --u: 24px; }
