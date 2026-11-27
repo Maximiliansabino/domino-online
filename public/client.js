@@ -165,6 +165,11 @@ applyTheme();
 // ---------------- telas ----------------
 function show(id) {
   $$('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
+  const browsing = id === 'screen-home';
+  if (browsing !== show.browsing) {
+    show.browsing = browsing;
+    socket.emit(browsing ? 'browse' : 'unbrowse');
+  }
 }
 function toast(msg, ms = 1800) {
   const t = $('#toast');
@@ -202,7 +207,7 @@ function joined(res) {
 }
 $('#btn-create').onclick = () => {
   const name = myName(); if (!name) return;
-  socket.emit('create', { name }, (res) => {
+  socket.emit('create', { name, isPublic: $('#create-public').checked }, (res) => {
     if (!res.ok) return ($('#home-error').textContent = res.error);
     joined(res);
   });
@@ -381,6 +386,10 @@ function renderLobby() {
   $('#guest-wait').classList.toggle('hidden', isHost());
   $('#btn-add-bot').disabled = n >= 4;
   $('#btn-start').disabled = n < 2;
+  $('#public-toggle-row').classList.toggle('hidden', !isHost());
+  $('#lobby-public').checked = !!s.isPublic;
+  $('#public-status').textContent = isHost() ? '' : s.isPublic ? '🌐 Sala pública: aparece na lista de salas.' : '🔒 Sala privada: só entra quem tem o link.';
+  $('#public-status').classList.toggle('hidden', isHost());
   const spec = isSpectator();
   $('#spectator-box').classList.toggle('hidden', !spec);
   $('#btn-sit').disabled = n >= 4;
@@ -388,6 +397,9 @@ function renderLobby() {
   $('#btn-watch').classList.toggle('hidden', spec);
   renderAudience();
 }
+$('#lobby-public').onchange = (e) => socket.emit('setPublic', { isPublic: e.target.checked }, (r) => {
+  if (!r.ok) { toast(r.error); e.target.checked = !e.target.checked; }
+});
 $('#btn-sit').onclick = () => socket.emit('sit', {}, (r) => !r.ok && ($('#lobby-error').textContent = r.error));
 $('#btn-watch').onclick = () => socket.emit('watch', {}, (r) => !r.ok && ($('#lobby-error').textContent = r.error));
 $('#btn-copy').onclick = () => copy($('#invite-link').value);
@@ -773,6 +785,8 @@ function renderGame() {
   renderRoundModal();
   $('#menu-code').textContent = state.code;
   $('#menu-lobby').classList.toggle('hidden', !isHost());
+  $('#menu-public').classList.toggle('hidden', !isHost());
+  $('#menu-public').textContent = state.isPublic ? '🔒 Tornar a sala privada' : '🌐 Tornar a sala pública';
 }
 window.addEventListener('resize', () => state && state.game && renderBoard(null));
 
@@ -902,3 +916,52 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && session && !socket.connected) socket.connect();
 });
+
+// ---------------- salas públicas ----------------
+socket.on('publicRooms', (list) => {
+  const ul = $('#public-list');
+  ul.innerHTML = '';
+  $('#public-empty').classList.toggle('hidden', list.length > 0);
+  for (const r of list) {
+    const li = document.createElement('li');
+    li.className = 'room-card';
+    const info = document.createElement('div'); info.className = 'info';
+    const title = document.createElement('span'); title.className = 'title';
+    title.textContent = `Sala de ${r.host}`;
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const pill = document.createElement('span');
+    pill.className = `pill ${r.status === 'playing' ? 'play' : 'wait'}`;
+    pill.textContent = r.status === 'playing' ? 'Em jogo' : r.canSit ? 'Esperando jogadores' : 'Mesa cheia';
+    const dots = document.createElement('span'); dots.className = 'seats-dots';
+    dots.title = `${r.seats}/4 na mesa`;
+    for (let i = 0; i < 4; i++) {
+      const d = document.createElement('i');
+      if (i < r.humans) d.className = 'on'; else if (i < r.humans + r.bots) d.className = 'bot';
+      dots.appendChild(d);
+    }
+    const cnt = document.createElement('span'); cnt.textContent = `${r.seats}/4${r.spectators ? ` · 👀 ${r.spectators}` : ''}`;
+    meta.append(pill, dots, cnt);
+    if (r.status === 'playing' && r.score) {
+      const sc = document.createElement('span'); sc.textContent = `placar ${r.score.join(' x ')}`;
+      meta.appendChild(sc);
+    }
+    info.append(title, meta);
+    const btn = document.createElement('button');
+    btn.className = r.canSit ? 'btn primary small' : 'btn small';
+    btn.textContent = r.canSit ? 'Entrar' : 'Assistir';
+    btn.setAttribute('aria-label', `${btn.textContent} na sala de ${r.host}`);
+    btn.onclick = () => join(r.code, !r.canSit);
+    li.append(info, btn);
+    ul.appendChild(li);
+  }
+});
+socket.on('connect', () => { if (show.browsing) socket.emit('browse'); });
+show.browsing = undefined;
+show($('.screen.active').id);
+$('#menu-public').onclick = () => {
+  socket.emit('setPublic', { isPublic: !state.isPublic }, (r) => {
+    if (!r.ok) return toast(r.error);
+    toast(state.isPublic ? 'Sala privada: saiu da lista.' : 'Sala pública: aparece na lista.');
+  });
+  $('#menu').classList.add('hidden');
+};

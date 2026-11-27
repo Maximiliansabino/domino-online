@@ -440,6 +440,33 @@ h2 { font-family: 'Fredoka', sans-serif; margin: 4px 0 0; font-size: 1.25rem; }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
+/* ---------- salas públicas ---------- */
+.switch-row { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 800; font-size: .92rem; user-select: none; }
+.switch-row small { display: block; color: var(--muted); font-weight: 600; font-size: .78rem; }
+.switch-row input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; }
+.switch { flex: none; width: 44px; height: 26px; border-radius: 13px; background: rgba(0,0,0,.35); position: relative; transition: background .2s; border: 2px solid rgba(255,255,255,.15); }
+.switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #ddd; transition: transform .2s; }
+.switch-row input:checked + .switch { background: var(--accent); border-color: var(--accent); }
+.switch-row input:checked + .switch::after { transform: translateX(18px); background: #fff; }
+.switch-row input:focus-visible + .switch { outline: 3px solid var(--accent); outline-offset: 2px; }
+.public-rooms { display: flex; flex-direction: column; gap: 10px; }
+.public-rooms h2 { display: flex; align-items: center; gap: 8px; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: #5fe08a; box-shadow: 0 0 0 0 rgba(95,224,138,.6); animation: live 2s infinite; }
+@keyframes live { 70% { box-shadow: 0 0 0 8px rgba(95,224,138,0); } 100% { box-shadow: 0 0 0 0 rgba(95,224,138,0); } }
+.public-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow-y: auto; }
+.room-card { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 14px; background: rgba(255,255,255,.07); }
+.room-card .info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.room-card .title { font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.room-card .meta { font-size: .78rem; color: var(--muted); font-weight: 700; display: flex; gap: 8px; flex-wrap: wrap; }
+.room-card .pill { font-size: .7rem; font-weight: 900; padding: 2px 7px; border-radius: 6px; }
+.pill.wait { background: rgba(95,224,138,.2); color: #8ff0ae; }
+.pill.play { background: rgba(244,182,60,.2); color: var(--accent); }
+.room-card .seats-dots { display: flex; gap: 3px; }
+.room-card .seats-dots i { width: 9px; height: 9px; border-radius: 3px; background: rgba(255,255,255,.18); }
+.room-card .seats-dots i.on { background: var(--accent); }
+.room-card .seats-dots i.bot { background: #9fb4c7; }
+.room-card .btn { flex: none; }
+
 /* ---------- seletor de aparência ---------- */
 .theme-group { display: flex; flex-direction: column; gap: 8px; }
 .theme-group > span { font-weight: 800; color: var(--muted); font-size: .9rem; }
@@ -452,5 +479,6 @@ h2 { font-family: 'Fredoka', sans-serif; margin: 4px 0 0; font-size: 1.25rem; }
 .swatch[aria-pressed="true"] { border-color: var(--accent); background: rgba(244,182,60,.15); }
 .swatch .felt { width: 100%; height: 34px; border-radius: 9px; box-shadow: inset 0 0 12px rgba(0,0,0,.35); }
 .swatch .tile-demo { display: flex; gap: 3px; --u: 15px; }
-.theme-btn { position: absolute; top: calc(env(safe-area-inset-top) + 14px); right: 14px; }
+.theme-btn { position: absolute; top: calc(env(safe-area-inset-top) + 14px); right: 14px; z-index: 5; }
+@media (max-width: 520px) { .theme-btn { top: calc(env(safe-area-inset-top) + 28px); right: 26px; } }
 #theme-modal { position: fixed; z-index: 90; }

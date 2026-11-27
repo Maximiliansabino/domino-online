@@ -36,6 +36,7 @@ function sealSnapshot(room) {
     at: Date.now(),
     code: room.code,
     hostPid: room.hostPid,
+    isPublic: !!room.isPublic,
     chat: room.chat.slice(-20),
     seats: room.seats.map(({ pid, token, name, isBot, replacedHuman }) => ({ pid, token, name, isBot, replacedHuman })),
     spectators: room.spectators.map(({ pid, token, name }) => ({ pid, token, name })),
@@ -68,6 +69,7 @@ function restoreRoom(data) {
     seats: data.seats.map((s) => ({ ...s, online: !!s.isBot, socketId: null, offlineSince: s.isBot ? null : Date.now() })),
     spectators: data.spectators.map((s) => ({ ...s, online: false, socketId: null, offlineSince: Date.now() })),
     hostPid: data.hostPid,
+    isPublic: !!data.isPublic,
     game: data.game ? DominoGame.fromJSON(data.game) : null,
     timers: new Set(),
     chat: data.chat || [],
@@ -109,10 +111,47 @@ function createRoom() {
     game: null,
     timers: new Set(),
     chat: [],
+    isPublic: false,
     lastActive: Date.now(),
   };
   rooms.set(room.code, room);
   return room;
+}
+
+// ---------------- lista de salas públicas ----------------
+// Quem está na tela inicial entra no canal "browse" e recebe a lista ao vivo.
+function publicRooms() {
+  const list = [];
+  for (const r of rooms.values()) {
+    if (!r.isPublic) continue;
+    const online = humans(r).filter((s) => s.online);
+    if (!online.length) continue; // sala sem ninguém conectado não aparece
+    const host = [...r.seats, ...r.spectators].find((s) => s.pid === r.hostPid);
+    const playing = !!(r.game && !r.game.gameOver);
+    list.push({
+      code: r.code,
+      host: host ? host.name : 'Sala',
+      players: r.seats.map((s) => (s.isBot ? `${s.name}` : s.name)),
+      humans: r.seats.filter((s) => !s.isBot).length,
+      bots: r.seats.filter((s) => s.isBot).length,
+      seats: r.seats.length,
+      spectators: r.spectators.length,
+      status: playing ? 'playing' : 'lobby',
+      canSit: !r.game && r.seats.length < MAX_PLAYERS,
+      score: r.game ? r.game.scores : null,
+      targetScore: r.game ? r.game.targetScore : null,
+    });
+  }
+  // primeiro as salas com lugar vago, depois as em jogo
+  return list.sort((a, b) => (b.canSit - a.canSit) || (a.seats - b.seats)).slice(0, 50);
+}
+let browseTimer = null;
+function notifyBrowse() {
+  if (browseTimer) return;
+  browseTimer = setTimeout(() => {
+    browseTimer = null;
+    io.to('browse').emit('publicRooms', publicRooms());
+  }, 400);
 }
 
 const seatIndex = (room, pid) => room.seats.findIndex((s) => s.pid === pid);
@@ -121,12 +160,15 @@ const humans = (room) => [...room.seats.filter((s) => !s.isBot), ...room.spectat
 
 function broadcast(room) {
   room.lastActive = Date.now();
+  if (room.isPublic || room.wasPublic) notifyBrowse();
+  room.wasPublic = room.isPublic;
   const base = {
     code: room.code,
     hostPid: room.hostPid,
     seats: room.seats.map((s) => ({ pid: s.pid, name: s.name, online: s.online, isBot: s.isBot, free: !!(s.isBot && s.replacedHuman) })),
     spectators: room.spectators.map((s) => ({ pid: s.pid, name: s.name, online: s.online })),
     status: room.game ? 'playing' : 'lobby',
+    isPublic: !!room.isPublic,
     chat: room.chat.slice(-20),
     snap: sealSnapshot(room),
   };
@@ -208,6 +250,12 @@ io.on('connection', (socket) => {
   const mySpec = () => (room ? specIndex(room, pid) : -1);
   const me = () => (room ? room.seats[mySeat()] || room.spectators[mySpec()] : null);
 
+  const hostOnly = (cb) => {
+    if (!room) return fail(cb, 'Você não está em uma sala.'), false;
+    if (room.hostPid !== pid) return fail(cb, 'Só o anfitrião pode fazer isso.'), false;
+    return true;
+  };
+
   function attach(r, person) {
     room = r;
     pid = person.pid;
@@ -217,9 +265,24 @@ io.on('connection', (socket) => {
     socket.join(r.code);
   }
 
-  socket.on('create', ({ name } = {}, cb) => {
+  socket.on('browse', () => {
+    socket.join('browse');
+    socket.emit('publicRooms', publicRooms());
+  });
+  socket.on('unbrowse', () => socket.leave('browse'));
+
+  socket.on('setPublic', ({ isPublic } = {}, cb) => {
+    if (!hostOnly(cb)) return;
+    room.isPublic = !!isPublic;
+    addChat(room, null, room.isPublic ? 'A sala agora é pública: aparece na lista de salas.' : 'A sala agora é privada: só entra quem tem o link.');
+    cb && cb({ ok: true });
+    broadcast(room);
+  });
+
+  socket.on('create', ({ name, isPublic } = {}, cb) => {
     if (room) return fail(cb, 'Você já está em uma sala.');
     const r = createRoom();
+    r.isPublic = !!isPublic;
     const seat = { pid: newPid(), token: newToken(), name: cleanName(name), isBot: false };
     r.seats.push(seat);
     r.hostPid = seat.pid;
@@ -270,11 +333,6 @@ io.on('connection', (socket) => {
     broadcast(r);
   });
 
-  const hostOnly = (cb) => {
-    if (!room) return fail(cb, 'Você não está em uma sala.'), false;
-    if (room.hostPid !== pid) return fail(cb, 'Só o anfitrião pode fazer isso.'), false;
-    return true;
-  };
 
   // espectador senta à mesa (só no lobby, com lugar vago)
   socket.on('sit', (_d, cb) => {
@@ -473,6 +531,7 @@ io.on('connection', (socket) => {
     if (!humans(r).length) {
       clearTimers(r);
       rooms.delete(r.code);
+      notifyBrowse();
     } else {
       broadcast(r);
       tick(r);
@@ -499,6 +558,7 @@ setInterval(() => {
     if (!humans(r).some((s) => s.online) && now - r.lastActive > ROOM_IDLE_MS) {
       clearTimers(r);
       rooms.delete(code);
+      notifyBrowse();
     }
   }
 }, 60 * 1000).unref();

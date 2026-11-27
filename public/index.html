@@ -36,6 +36,11 @@
 
       <div id="home-create" class="stack">
         <button id="btn-create" class="btn primary big">Criar sala</button>
+        <label class="switch-row">
+          <input type="checkbox" id="create-public" />
+          <span class="switch" aria-hidden="true"></span>
+          <span>Sala pública <small>(aparece na lista para qualquer um entrar)</small></span>
+        </label>
         <div class="divider-text"><span>ou entre numa sala</span></div>
         <div class="row">
           <input id="code" class="code-input" maxlength="5" placeholder="CÓDIGO" autocomplete="off" autocapitalize="characters" />
@@ -48,6 +53,12 @@
         <button id="btn-cancel-invite" class="btn ghost">Criar minha própria sala</button>
       </div>
       <p id="home-error" class="error" role="alert"></p>
+
+      <section class="public-rooms" aria-labelledby="pr-title">
+        <h2 id="pr-title">Salas públicas <span class="live-dot" title="Atualiza sozinho"></span></h2>
+        <ul id="public-list" class="public-list"></ul>
+        <p id="public-empty" class="hint">Nenhuma sala pública agora. Crie uma e marque "Sala pública"!</p>
+      </section>
 
       <details class="rules">
         <summary>Regras da casa</summary>
@@ -86,6 +97,13 @@
           <button id="btn-share" class="btn hidden">Compartilhar…</button>
         </div>
       </div>
+
+      <label class="switch-row" id="public-toggle-row">
+        <input type="checkbox" id="lobby-public" />
+        <span class="switch" aria-hidden="true"></span>
+        <span>Sala pública <small id="public-hint">qualquer um pode achar e entrar pela lista</small></span>
+      </label>
+      <p id="public-status" class="hint"></p>
 
       <h2>Jogadores <span id="lobby-count" class="muted"></span></h2>
       <p id="lobby-teams-hint" class="hint"></p>
@@ -183,6 +201,7 @@
       <div class="modal-card">
         <h3>Sala <span id="menu-code"></span></h3>
         <button id="menu-copy" class="btn">Copiar link da sala</button>
+        <button id="menu-public" class="btn hidden"></button>
         <button class="btn" data-open-theme>🎨 Cores da mesa e das pedras</button>
         <button id="menu-lobby" class="btn hidden">Encerrar partida e voltar ao lobby</button>
         <button id="menu-leave" class="btn danger">Sair da sala</button>
