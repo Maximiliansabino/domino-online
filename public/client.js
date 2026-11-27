@@ -70,6 +70,7 @@ const PIPS_H = { ...PIPS_V, 2: [0, 8], 3: [0, 4, 8], 6: [0, 1, 2, 6, 7, 8] };
 function half(n, horizontal) {
   const h = document.createElement('div');
   h.className = 'half';
+  h.dataset.n = n;
   const on = new Set((horizontal ? PIPS_H : PIPS_V)[n]);
   for (let i = 0; i < 9; i++) {
     const c = document.createElement('span');
@@ -94,6 +95,56 @@ $$('.logo-tile').forEach((el) => {
   const t = makeTile(+el.dataset.a, +el.dataset.b);
   el.append(...t.childNodes);
 });
+
+// ---------------- aparência (por aparelho) ----------------
+const TABLES = [
+  { id: 'verde', name: 'Verde', colors: ['#1d7556', '#145c43', '#0f3b2c'] },
+  { id: 'azul', name: 'Azul', colors: ['#2b67a8', '#1c4f86', '#10305a'] },
+  { id: 'vinho', name: 'Vinho', colors: ['#9a2c45', '#7a1f33', '#4a1120'] },
+];
+const TILE_STYLES = [
+  { id: 'marfim', name: 'Marfim' },
+  { id: 'preta', name: 'Preta' },
+  { id: 'colorida', name: 'Pontos coloridos' },
+];
+function applyTheme() {
+  const t = store.get('domino.table') || 'verde';
+  const p = store.get('domino.tiles') || 'marfim';
+  document.documentElement.dataset.table = t;
+  document.documentElement.dataset.tiles = p;
+  const tc = (TABLES.find((x) => x.id === t) || TABLES[0]).colors[2];
+  document.querySelector('meta[name="theme-color"]').setAttribute('content', tc);
+  return { t, p };
+}
+function renderThemePicker() {
+  const { t, p } = applyTheme();
+  const ts = $('#table-swatches');
+  ts.innerHTML = '';
+  for (const opt of TABLES) {
+    const b = document.createElement('button');
+    b.className = 'swatch';
+    b.setAttribute('aria-pressed', String(opt.id === t));
+    const f = document.createElement('span'); f.className = 'felt';
+    f.style.background = `radial-gradient(ellipse at 50% 40%, ${opt.colors[0]}, ${opt.colors[1]} 50%, ${opt.colors[2]})`;
+    b.append(f, document.createTextNode(opt.name));
+    b.onclick = () => { store.set('domino.table', opt.id); renderThemePicker(); };
+    ts.appendChild(b);
+  }
+  const ps = $('#tile-swatches');
+  ps.innerHTML = '';
+  for (const opt of TILE_STYLES) {
+    const b = document.createElement('button');
+    b.className = 'swatch';
+    b.setAttribute('aria-pressed', String(opt.id === p));
+    const demo = document.createElement('span'); demo.className = 'tile-demo';
+    demo.dataset.preview = opt.id;
+    demo.append(makeTile(1, 2, 'v'), makeTile(3, 5, 'v'), makeTile(4, 6, 'v'));
+    b.append(demo, document.createTextNode(opt.name));
+    b.onclick = () => { store.set('domino.tiles', opt.id); renderThemePicker(); };
+    ps.appendChild(b);
+  }
+}
+applyTheme();
 
 // ---------------- telas ----------------
 function show(id) {
@@ -396,6 +447,8 @@ function renderScores() {
     chip.className = 'score-chip';
     chip.style.setProperty('--team-color', TEAM_COLORS[t]);
     const nm = document.createElement('span'); nm.className = 'tn'; nm.textContent = teamLabel(t);
+    chip.dataset.short = g.teamMode ? teamLabel(t) : teamLabel(t).slice(0, 1).toUpperCase();
+    chip.title = teamLabel(t);
     const pts = document.createElement('span'); pts.className = 'pts'; pts.textContent = g.scores[t];
     chip.append(nm, pts);
     sb.appendChild(chip);
@@ -760,3 +813,11 @@ soundBtn.onclick = () => { muted = !muted; store.set('domino.muted', muted); pai
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { $('#menu').classList.add('hidden'); if (selected) { selected = null; renderGame(); } }
 });
+
+$$('[data-open-theme]').forEach((b) => (b.onclick = () => {
+  $('#menu').classList.add('hidden');
+  renderThemePicker();
+  $('#theme-modal').classList.remove('hidden');
+}));
+$('[data-close-theme]').onclick = () => $('#theme-modal').classList.add('hidden');
+$('#theme-modal').addEventListener('click', (e) => e.target.id === 'theme-modal' && $('#theme-modal').classList.add('hidden'));
