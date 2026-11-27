@@ -1,0 +1,672 @@
+/* global io */
+'use strict';
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+
+const socket = io({ transports: ['websocket', 'polling'] });
+
+// ---------------- sessão (por navegador) ----------------
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* sem storage */ } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* sem storage */ } },
+};
+// a sessão fica por aba (sessionStorage): recarregar a página reconecta no mesmo lugar,
+// e duas abas no mesmo navegador viram jogadores diferentes.
+const tabStore = {
+  get(k) { try { return JSON.parse(sessionStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch { /* sem storage */ } },
+  del(k) { try { sessionStorage.removeItem(k); } catch { /* sem storage */ } },
+};
+let session = tabStore.get('domino.session'); // {code, token}
+let state = null;
+let selected = null; // id da pedra selecionada quando encaixa nas duas pontas
+let lastSeq = 0;
+let prevHand = new Set();
+let chatSeen = 0;
+let drawerOpen = false;
+let muted = !!store.get('domino.muted');
+let roundTimer = null;
+
+const params = new URLSearchParams(location.search);
+const inviteCode = (params.get('sala') || '').toUpperCase().slice(0, 5);
+
+// ---------------- som ----------------
+let actx = null;
+function audio() {
+  if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return null; } }
+  if (actx.state === 'suspended') actx.resume();
+  return actx;
+}
+function clack() {
+  if (muted) return;
+  const ctx = audio(); if (!ctx) return;
+  const len = 0.07;
+  const buf = ctx.createBuffer(1, ctx.sampleRate * len, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 4);
+  const src = ctx.createBufferSource(); src.buffer = buf;
+  const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1800 + Math.random() * 600; f.Q.value = 1.2;
+  const g = ctx.createGain(); g.gain.value = 0.9;
+  src.connect(f).connect(g).connect(ctx.destination); src.start();
+}
+function chime(freqs = [660, 880], dur = 0.12) {
+  if (muted) return;
+  const ctx = audio(); if (!ctx) return;
+  freqs.forEach((fr, i) => {
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.type = 'sine'; o.frequency.value = fr;
+    const t = ctx.currentTime + i * dur;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.18, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dur * 1.6);
+    o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + dur * 2);
+  });
+}
+document.addEventListener('pointerdown', () => audio(), { once: true });
+
+// ---------------- pedras ----------------
+const PIPS_V = { 0: [], 1: [4], 2: [2, 6], 3: [2, 4, 6], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
+const PIPS_H = { ...PIPS_V, 2: [0, 8], 3: [0, 4, 8], 6: [0, 1, 2, 6, 7, 8] };
+function half(n, horizontal) {
+  const h = document.createElement('div');
+  h.className = 'half';
+  const on = new Set((horizontal ? PIPS_H : PIPS_V)[n]);
+  for (let i = 0; i < 9; i++) {
+    const c = document.createElement('span');
+    if (on.has(i)) c.className = 'pip';
+    h.appendChild(c);
+  }
+  return h;
+}
+function makeTile(a, b, orient = 'v', opts = {}) {
+  const el = document.createElement(opts.button ? 'button' : 'div');
+  el.className = `tile ${orient}${opts.flip ? ' flip' : ''}${opts.back ? ' back' : ''}`;
+  if (!opts.back) {
+    el.appendChild(half(a, orient === 'h'));
+    el.appendChild(half(b, orient === 'h'));
+    el.setAttribute('aria-label', `pedra ${a} e ${b}`);
+  }
+  return el;
+}
+const parseId = (id) => id.split('-').map(Number);
+const openName = (id) => { const [a, b] = parseId(id); return `${a === b ? 'a carroça' : 'a pedra'} ${a}|${b}`; };
+$$('.logo-tile').forEach((el) => {
+  const t = makeTile(+el.dataset.a, +el.dataset.b);
+  el.append(...t.childNodes);
+});
+
+// ---------------- telas ----------------
+function show(id) {
+  $$('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
+}
+function toast(msg, ms = 1800) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), ms);
+}
+const inviteUrl = (code) => `${location.origin}/?sala=${code}`;
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast('Link copiado!'); return true; } catch {
+    const i = $('#invite-link'); i.select(); document.execCommand && document.execCommand('copy'); toast('Link copiado!'); return true;
+  }
+}
+
+// ---------------- HOME ----------------
+const nameInput = $('#name');
+nameInput.value = store.get('domino.name') || '';
+function myName() {
+  const n = nameInput.value.trim();
+  if (!n) { $('#home-error').textContent = 'Digite seu nome primeiro.'; nameInput.focus(); return null; }
+  store.set('domino.name', n);
+  return n;
+}
+function setInviteMode(on) {
+  $('#invite-banner').classList.toggle('hidden', !on);
+  $('#home-invited').classList.toggle('hidden', !on);
+  $('#home-create').classList.toggle('hidden', on);
+  if (on) $('#invite-code').textContent = inviteCode;
+}
+function joined(res) {
+  session = { code: res.code, token: res.token };
+  tabStore.set('domino.session', session);
+  history.replaceState(null, '', `/?sala=${res.code}`);
+}
+$('#btn-create').onclick = () => {
+  const name = myName(); if (!name) return;
+  socket.emit('create', { name }, (res) => {
+    if (!res.ok) return ($('#home-error').textContent = res.error);
+    joined(res);
+  });
+};
+function join(code) {
+  const name = myName(); if (!name) return;
+  if (!code || code.length < 5) { $('#home-error').textContent = 'O código da sala tem 5 letras.'; return; }
+  socket.emit('join', { code, name }, (res) => {
+    if (!res.ok) return ($('#home-error').textContent = res.error);
+    joined(res);
+  });
+}
+$('#btn-join').onclick = () => join($('#code').value.trim().toUpperCase());
+$('#code').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btn-join').click());
+nameInput.addEventListener('keydown', (e) => e.key === 'Enter' && (inviteCode ? $('#btn-join-invite') : $('#btn-create')).click());
+$('#btn-join-invite').onclick = () => join(inviteCode);
+$('#btn-cancel-invite').onclick = () => { history.replaceState(null, '', '/'); setInviteMode(false); };
+setInviteMode(!!inviteCode && !(session && session.code === inviteCode));
+
+function leaveRoom() {
+  socket.emit('leave', {}, () => {});
+  session = null; state = null;
+  tabStore.del('domino.session');
+  history.replaceState(null, '', '/');
+  setInviteMode(false);
+  closeModals();
+  show('screen-home');
+}
+
+// ---------------- conexão ----------------
+socket.on('connect', () => {
+  $('#conn').classList.add('hidden');
+  if (session) {
+    socket.emit('join', { code: session.code, token: session.token, name: store.get('domino.name') }, (res) => {
+      if (!res.ok) {
+        tabStore.del('domino.session'); session = null;
+        $('#home-error').textContent = res.error === 'Sala não encontrada. Confira o código.'
+          ? 'A sala anterior não existe mais (o servidor pode ter reiniciado).'
+          : res.error;
+        setInviteMode(!!inviteCode && res.error !== 'Sala não encontrada. Confira o código.');
+        show('screen-home');
+      }
+    });
+  }
+});
+socket.on('disconnect', () => { if (session) $('#conn').classList.remove('hidden'); });
+socket.on('kicked', () => {
+  tabStore.del('domino.session'); session = null; state = null;
+  history.replaceState(null, '', '/');
+  setInviteMode(false);
+  show('screen-home');
+  $('#home-error').textContent = 'Você foi removido da sala.';
+});
+
+socket.on('state', (s) => {
+  const wasPlaying = state && state.status === 'playing';
+  state = s;
+  if (s.status === 'lobby') {
+    if (wasPlaying) closeModals();
+    lastSeq = 0; prevHand = new Set();
+    renderLobby();
+    show('screen-lobby');
+  } else {
+    show('screen-game');
+    renderGame();
+  }
+  renderChat();
+});
+
+// ---------------- LOBBY ----------------
+const TEAM_COLORS = ['var(--team0)', 'var(--team1)', 'var(--team2)', 'var(--team3)'];
+function seatColor(i, n) {
+  return TEAM_COLORS[n === 4 ? i % 2 : i];
+}
+const initials = (name) => name.replace(/\(bot\)/, '').trim().slice(0, 1).toUpperCase() || '?';
+const isHost = () => state && state.hostPid === state.me;
+
+function renderLobby() {
+  const s = state;
+  $('#lobby-code').textContent = s.code;
+  const url = inviteUrl(s.code);
+  $('#invite-link').value = url;
+  const msg = `Bora jogar dominó? Entra na minha sala: ${url}`;
+  $('#btn-whatsapp').href = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  $('#btn-share').classList.toggle('hidden', !navigator.share);
+  $('#lobby-count').textContent = `(${s.seats.length}/4)`;
+  const n = s.seats.length;
+  $('#lobby-teams-hint').textContent = n === 4
+    ? 'Com 4 jogadores: duplas! 1º e 3º contra 2º e 4º (use ⇅ para trocar de lugar).'
+    : n < 2 ? 'Precisa de pelo menos 2 jogadores.' : `${n} jogadores: cada um por si, com compra no dorme.`;
+
+  const ul = $('#lobby-seats');
+  ul.innerHTML = '';
+  s.seats.forEach((seat, i) => {
+    const li = document.createElement('li');
+    li.className = 'seat';
+    li.style.setProperty('--team-color', seatColor(i, n));
+    li.innerHTML = `<span class="avatar"></span><span class="name"></span>`;
+    li.querySelector('.avatar').textContent = seat.isBot ? '🤖' : initials(seat.name);
+    li.querySelector('.name').textContent = seat.name;
+    if (seat.pid === s.me) li.insertAdjacentHTML('beforeend', '<span class="tag you">você</span>');
+    if (seat.pid === s.hostPid) li.insertAdjacentHTML('beforeend', '<span class="tag">anfitrião</span>');
+    if (!seat.isBot) li.insertAdjacentHTML('beforeend', `<span class="dot ${seat.online ? '' : 'off'}" title="${seat.online ? 'online' : 'offline'}"></span>`);
+    if (isHost() && n > 1) {
+      const sw = document.createElement('button');
+      sw.className = 'btn ghost small'; sw.textContent = '⇅'; sw.title = 'Mover para baixo';
+      sw.setAttribute('aria-label', `Trocar ${seat.name} de lugar`);
+      sw.onclick = () => socket.emit('swap', { pid: seat.pid });
+      li.appendChild(sw);
+    }
+    if (isHost() && seat.pid !== s.me) {
+      const k = document.createElement('button');
+      k.className = 'btn ghost small'; k.textContent = '✕'; k.title = 'Remover';
+      k.setAttribute('aria-label', `Remover ${seat.name}`);
+      k.onclick = () => socket.emit('kick', { pid: seat.pid });
+      li.appendChild(k);
+    }
+    ul.appendChild(li);
+  });
+  for (let i = n; i < 4; i++) {
+    const li = document.createElement('li');
+    li.className = 'seat empty';
+    li.textContent = 'Lugar vago — mande o link!';
+    ul.appendChild(li);
+  }
+  $('#host-controls').classList.toggle('hidden', !isHost());
+  $('#guest-wait').classList.toggle('hidden', isHost());
+  $('#btn-add-bot').disabled = n >= 4;
+  $('#btn-start').disabled = n < 2;
+}
+$('#btn-copy').onclick = () => copy($('#invite-link').value);
+$('#btn-share').onclick = () => navigator.share({ title: 'Dominó com os Amigos', text: 'Bora jogar dominó?', url: inviteUrl(state.code) }).catch(() => {});
+$('#btn-add-bot').onclick = () => socket.emit('addBot', {}, (r) => !r.ok && ($('#lobby-error').textContent = r.error));
+$('#btn-start').onclick = () => socket.emit('start', { targetScore: $('#target-score').value }, (r) => {
+  $('#lobby-error').textContent = r.ok ? '' : r.error;
+});
+$('#btn-leave-lobby').onclick = leaveRoom;
+
+// ---------------- CHAT ----------------
+function renderChat() {
+  if (!state) return;
+  for (const ul of [$('#lobby-chat-log'), $('#game-chat-log')]) {
+    const atBottom = ul.scrollTop + ul.clientHeight >= ul.scrollHeight - 20;
+    ul.innerHTML = '';
+    for (const m of state.chat) {
+      const li = document.createElement('li');
+      if (!m.from) { li.className = 'sys'; li.textContent = m.text; } else {
+        const b = document.createElement('b'); b.textContent = `${m.from}: `;
+        li.append(b, document.createTextNode(m.text));
+      }
+      ul.appendChild(li);
+    }
+    if (atBottom || true) ul.scrollTop = ul.scrollHeight;
+  }
+  const last = state.chat.length ? state.chat[state.chat.length - 1].at : 0;
+  const unread = state.chat.filter((m) => m.at > chatSeen && m.from).length;
+  if (drawerOpen) chatSeen = last;
+  const badge = $('#chat-badge');
+  if (!drawerOpen && unread > 0 && state.status === 'playing') {
+    badge.textContent = unread; badge.classList.remove('hidden');
+    const newest = state.chat[state.chat.length - 1];
+    if (newest.from && newest.at > (renderChat._lastToast || 0)) {
+      renderChat._lastToast = newest.at;
+      if (chatSeen) toast(`${newest.from}: ${newest.text}`, 2500);
+    }
+  } else badge.classList.add('hidden');
+  if (!chatSeen) chatSeen = last || 1;
+}
+$$('[data-chat]').forEach((f) => f.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const i = f.querySelector('input');
+  if (i.value.trim()) socket.emit('chat', { text: i.value });
+  i.value = '';
+}));
+$$('[data-quick]').forEach((b) => (b.onclick = () => socket.emit('chat', { text: b.dataset.quick })));
+$('#btn-chat').onclick = () => {
+  drawerOpen = !drawerOpen;
+  $('#chat-drawer').classList.toggle('hidden', !drawerOpen);
+  renderChat();
+};
+$('[data-close-drawer]').onclick = () => { drawerOpen = false; $('#chat-drawer').classList.add('hidden'); };
+
+// ---------------- JOGO ----------------
+const nameOf = (i) => (state.seats[i] ? state.seats[i].name : `Jogador ${i + 1}`);
+const POSITIONS = { 2: { 1: 'top' }, 3: { 1: 'right', 2: 'left' }, 4: { 1: 'right', 2: 'top', 3: 'left' } };
+
+function teamLabel(team) {
+  const g = state.game;
+  if (g.teamMode) return team === g.you % 2 ? 'Nós' : 'Eles';
+  return team === g.you ? 'Você' : nameOf(team);
+}
+
+function renderScores() {
+  const g = state.game;
+  const sb = $('#scoreboard');
+  sb.innerHTML = '';
+  const teams = g.teamMode ? [g.you % 2, 1 - (g.you % 2)] : g.scores.map((_, i) => i);
+  for (const t of teams) {
+    const chip = document.createElement('div');
+    chip.className = 'score-chip';
+    chip.style.setProperty('--team-color', TEAM_COLORS[t]);
+    const nm = document.createElement('span'); nm.className = 'tn'; nm.textContent = teamLabel(t);
+    const pts = document.createElement('span'); pts.className = 'pts'; pts.textContent = g.scores[t];
+    chip.append(nm, pts);
+    sb.appendChild(chip);
+  }
+  const goal = document.createElement('span'); goal.className = 'score-chip goal-chip'; goal.style.setProperty('--team-color', 'transparent');
+  goal.innerHTML = `<span class="goal">até ${g.targetScore}</span>`;
+  sb.appendChild(goal);
+  const by = $('#boneyard');
+  by.classList.toggle('hidden', g.teamMode);
+  by.innerHTML = `<span class="bl">Dorme: </span>${g.boneyard}`;
+  by.title = `Pedras no dorme · partida até ${g.targetScore} pontos`;
+}
+
+function renderOpponents() {
+  const g = state.game;
+  ['top', 'left', 'right'].forEach((p) => ($(`#opp-${p}`).innerHTML = ''));
+  for (let i = 0; i < g.n; i++) {
+    if (i === g.you) continue;
+    const rel = (i - g.you + g.n) % g.n;
+    const pos = POSITIONS[g.n][rel];
+    const box = $(`#opp-${pos}`);
+    const seat = state.seats[i] || {};
+    box.className = `opponent pos-${pos}${g.turn === i && !g.roundOver ? ' turn' : ''}${!seat.isBot && seat.online === false ? ' offline' : ''}`;
+    box.style.setProperty('--team-color', seatColor(i, g.n));
+    const who = document.createElement('div'); who.className = 'who';
+    const av = document.createElement('span'); av.className = 'avatar'; av.textContent = seat.isBot ? '🤖' : initials(nameOf(i));
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = nameOf(i);
+    who.append(av, nm);
+    box.appendChild(who);
+    if (g.teamMode && i % 2 === g.you % 2) box.insertAdjacentHTML('beforeend', '<span class="partner-tag">parceiro</span>');
+    const backs = document.createElement('div'); backs.className = 'backs';
+    for (let k = 0; k < g.handCounts[i]; k++) backs.appendChild(makeTile(0, 0, 'v', { back: true }));
+    box.appendChild(backs);
+    const c = document.createElement('div'); c.className = 'count';
+    c.textContent = `${g.handCounts[i]} ${g.handCounts[i] === 1 ? 'pedra' : 'pedras'}${!seat.isBot && seat.online === false ? ' · offline' : ''}`;
+    box.appendChild(c);
+    const th = document.createElement('div'); th.className = 'thinking';
+    th.textContent = g.turn === i && !g.roundOver ? 'jogando…' : '';
+    box.appendChild(th);
+  }
+}
+
+function boardItems(g, newId) {
+  const items = g.chain.map((c) => ({ ...c, double: c.left === c.right, isNew: c.id === newId }));
+  if (selected && g.chain.length) {
+    const opt = g.playable.find((o) => o.id === selected);
+    if (opt && opt.sides.includes('L')) items.unshift({ ghost: 'L', label: g.ends.left });
+    if (opt && opt.sides.includes('R')) items.push({ ghost: 'R', label: g.ends.right });
+  }
+  return items;
+}
+
+function renderBoard(newId) {
+  const g = state.game;
+  const board = $('#board');
+  board.innerHTML = '';
+  if (!g.chain.length) {
+    const e = document.createElement('div'); e.className = 'board-empty';
+    e.textContent = g.turn === g.you ? 'Mesa vazia — sua vez de abrir!' : `Esperando ${nameOf(g.turn)} abrir a mesa…`;
+    board.appendChild(e);
+    $('#ends-hint').textContent = '';
+    return;
+  }
+  const items = boardItems(g, newId);
+  const W = board.clientWidth - 4;
+  const H = board.clientHeight - 4;
+  const GAP = 3, ROWGAP = 6;
+  let rows = null, u = 44;
+  for (u = 46; u >= 10; u -= 2) {
+    rows = [];
+    let cur = [], w = 0;
+    for (const it of items) {
+      const iw = it.double ? u : 2 * u;
+      if (cur.length && w + iw > W) { rows.push(cur); cur = []; w = 0; }
+      cur.push(it); w += iw + GAP;
+    }
+    if (cur.length) rows.push(cur);
+    const totalH = rows.reduce((s, r) => s + (r.some((x) => x.double) ? 2 * u : u), 0) + (rows.length - 1) * ROWGAP;
+    if (totalH <= H) break;
+  }
+  board.style.setProperty('--u', `${u}px`);
+  const rowW = (row) => row.reduce((s, it) => s + (it.double ? u : 2 * u) + GAP, -GAP);
+  const inner = document.createElement('div');
+  inner.className = 'board-inner';
+  inner.style.width = `${Math.max(...rows.map(rowW)) + 2}px`;
+  board.appendChild(inner);
+  rows.forEach((row, ri) => {
+    const rev = ri % 2 === 1;
+    const div = document.createElement('div');
+    div.className = `board-row${rev ? ' rev' : ''}`;
+    for (const it of row) {
+      let el;
+      if (it.ghost) {
+        el = document.createElement('button');
+        el.className = 'ghost';
+        el.style.width = `${2 * u}px`; el.style.height = `${u}px`;
+        el.textContent = it.label;
+        el.setAttribute('aria-label', `Jogar na ponta ${it.ghost === 'L' ? 'esquerda' : 'direita'} (${it.label})`);
+        el.onclick = () => playSelected(it.ghost);
+      } else if (it.double) {
+        el = makeTile(it.left, it.right, 'v');
+      } else {
+        el = makeTile(it.left, it.right, 'h', { flip: rev });
+      }
+      if (it.isNew) el.classList.add('new');
+      div.appendChild(el);
+    }
+    inner.appendChild(div);
+  });
+  $('#ends-hint').textContent = `pontas: ${g.ends.left} e ${g.ends.right}`;
+}
+
+function sortHand(hand) {
+  return [...hand].sort((x, y) => {
+    const [a1, b1] = parseId(x); const [a2, b2] = parseId(y);
+    return a1 - a2 || b1 - b2;
+  });
+}
+
+function renderHand() {
+  const g = state.game;
+  const hand = $('#hand');
+  hand.innerHTML = '';
+  const myTurn = g.turn === g.you && !g.roundOver;
+  const playableIds = new Set(g.playable.map((o) => o.id));
+  for (const id of sortHand(g.hand)) {
+    const [a, b] = parseId(id);
+    const el = makeTile(a, b, 'v', { button: true });
+    if (myTurn) el.classList.add(playableIds.has(id) ? 'can' : 'dim');
+    if (selected === id) el.classList.add('sel');
+    if (prevHand.size && !prevHand.has(id)) el.classList.add('new-draw');
+    el.onclick = () => onTileClick(id);
+    hand.appendChild(el);
+  }
+  prevHand = new Set(g.hand);
+  $('#btn-draw').classList.toggle('hidden', !g.canDraw);
+}
+
+function renderStatus() {
+  const g = state.game;
+  const st = $('#status');
+  const myTurn = g.turn === g.you && !g.roundOver;
+  $('.me-area').classList.toggle('turn', myTurn);
+  if (g.roundOver) st.textContent = 'Fim da rodada';
+  else if (myTurn) {
+    if (g.requiredTile) st.textContent = `Sua vez! Abra com ${openName(g.requiredTile)}`;
+    else if (g.canDraw) st.textContent = 'Nenhuma pedra encaixa… compre do dorme';
+    else if (selected) st.textContent = 'Encaixa nas duas pontas — escolha onde';
+    else st.textContent = 'Sua vez! Toque numa pedra destacada';
+  } else st.textContent = `Vez de ${nameOf(g.turn)}`;
+}
+
+function renderSidePicker() {
+  const g = state.game;
+  const p = $('#side-picker');
+  const opt = selected && g.playable.find((o) => o.id === selected);
+  if (!opt || opt.sides.length < 2) { p.classList.add('hidden'); return; }
+  p.classList.remove('hidden');
+  $('#pick-left b').textContent = g.ends.left;
+  $('#pick-right b').textContent = g.ends.right;
+}
+$('#pick-left').onclick = () => playSelected('L');
+$('#pick-right').onclick = () => playSelected('R');
+$('#pick-cancel').onclick = () => { selected = null; renderGame(); };
+
+function onTileClick(id) {
+  const g = state.game;
+  if (g.roundOver) return;
+  if (g.turn !== g.you) return toast(`Calma! É a vez de ${nameOf(g.turn)}.`);
+  const opt = g.playable.find((o) => o.id === id);
+  if (!opt) {
+    if (g.requiredTile) return toast(`Abra com ${openName(g.requiredTile)}.`);
+    return toast(g.canDraw ? 'Nenhuma encaixa — compre do dorme.' : 'Essa pedra não encaixa.');
+  }
+  if (opt.sides.length === 1) { selected = null; return emitPlay(id, opt.sides[0]); }
+  selected = selected === id ? null : id;
+  renderGame();
+}
+function playSelected(side) {
+  if (!selected) return;
+  const id = selected; selected = null;
+  emitPlay(id, side);
+}
+function emitPlay(id, side) {
+  socket.emit('play', { id, side }, (r) => { if (!r.ok) { toast(r.error); renderGame(); } });
+}
+$('#btn-draw').onclick = () => socket.emit('draw', {}, (r) => !r.ok && toast(r.error));
+
+function processEvents() {
+  const g = state.game;
+  let newId = null;
+  const fresh = g.log.filter((e) => e.seq > lastSeq);
+  if (lastSeq === 0) { lastSeq = g.log.length ? g.log[g.log.length - 1].seq : 0; return null; }
+  for (const e of fresh) {
+    if (e.type === 'play') { newId = e.id; clack(); }
+    else if (e.type === 'pass') toast(e.player === g.you ? 'Você passou a vez (sem pedra).' : `${nameOf(e.player)} passou! 🙅`);
+    else if (e.type === 'draw' && e.player !== g.you) toast(`${nameOf(e.player)} comprou do dorme`, 1200);
+    else if (e.type === 'round' && e.round > 1) toast(`Rodada ${e.round} — começa ${e.starter === g.you ? 'você' : nameOf(e.starter)}`, 2200);
+  }
+  if (fresh.length) lastSeq = fresh[fresh.length - 1].seq;
+  return newId;
+}
+
+let lastTurnWasMine = false;
+function renderGame() {
+  if (!state || !state.game) return;
+  const g = state.game;
+  if (selected && !g.playable.some((o) => o.id === selected)) selected = null;
+  const newId = processEvents();
+  renderScores();
+  renderOpponents();
+  renderBoard(newId);
+  renderHand();
+  renderStatus();
+  renderSidePicker();
+  const mine = g.turn === g.you && !g.roundOver;
+  if (mine && !lastTurnWasMine) { chime([523, 784], 0.09); if (navigator.vibrate) navigator.vibrate(30); }
+  lastTurnWasMine = mine;
+  renderRoundModal();
+  $('#menu-code').textContent = state.code;
+  $('#menu-lobby').classList.toggle('hidden', !isHost());
+}
+window.addEventListener('resize', () => state && state.game && renderBoard(null));
+
+// ---------------- fim de rodada ----------------
+let shownRoundKey = null;
+function renderRoundModal() {
+  const g = state.game;
+  const modal = $('#round-modal');
+  if (!g.roundOver) { modal.classList.add('hidden'); shownRoundKey = null; clearInterval(roundTimer); return; }
+  const key = `${g.round}-${!!g.gameOver}`;
+  if (shownRoundKey === key) return;
+  shownRoundKey = key;
+  const ro = g.roundOver;
+  const myTeam = g.teamMode ? g.you % 2 : g.you;
+  const weWon = ro.team === myTeam;
+  let title, sub;
+  if (ro.reason === 'batida') {
+    title = ro.winner === g.you ? 'Você bateu! 🎉' : `${nameOf(ro.winner)} bateu!`;
+    const kinds = { simples: 'Batida simples', 'carroça': 'Batida de carroça!', 'lá-e-lô': 'Lá-e-lô!', cruzada: 'Cruzada!!' };
+    sub = `${kinds[ro.kind]} · +${ro.points} ${ro.points === 1 ? 'ponto' : 'pontos'} para ${teamLabel(ro.team)}`;
+  } else if (ro.kind === 'empate') {
+    title = 'Jogo travado!'; sub = 'Empate nos pontos da mão — ninguém pontua.';
+  } else {
+    title = 'Jogo travado!';
+    sub = `${teamLabel(ro.team)} ${g.teamMode || ro.team === g.you ? 'têm' : 'tem'} menos pontos na mão · +1 ponto`;
+    if (!g.teamMode && ro.team === g.you) sub = 'Você tem menos pontos na mão · +1 ponto';
+  }
+  if (g.gameOver) {
+    const champ = g.gameOver.team;
+    title = champ === myTeam ? '🏆 Vitória!' : `🏆 ${teamLabel(champ)} ${g.teamMode ? 'venceram' : 'venceu'}!`;
+    sub = `${sub}<br>Fim de partida.`;
+    if (champ === myTeam) { confetti(); chime([523, 659, 784, 1046], 0.12); } else chime([392, 330], 0.2);
+  } else if (weWon) chime([659, 988], 0.1);
+
+  $('#round-title').textContent = title;
+  $('#round-sub').innerHTML = sub;
+  const hands = $('#round-hands');
+  hands.innerHTML = '';
+  ro.hands.forEach((h, i) => {
+    const row = document.createElement('div'); row.className = 'round-hand';
+    row.style.borderLeft = `4px solid ${seatColor(i, g.n)}`;
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = i === g.you ? 'Você' : nameOf(i);
+    const tl = document.createElement('div'); tl.className = 'tiles';
+    let sum = 0;
+    h.forEach((id) => { const [a, b] = parseId(id); sum += a + b; tl.appendChild(makeTile(a, b, 'v')); });
+    if (!h.length) tl.textContent = '— bateu —';
+    const sm = document.createElement('span'); sm.className = 'sum'; sm.textContent = h.length ? `${sum} pts` : '';
+    row.append(nm, tl, sm);
+    hands.appendChild(row);
+  });
+  const sc = $('#round-scores'); sc.innerHTML = '';
+  const teams = g.teamMode ? [myTeam, 1 - myTeam] : g.scores.map((_, i) => i);
+  teams.forEach((t) => {
+    const chip = document.createElement('div'); chip.className = 'score-chip';
+    chip.style.setProperty('--team-color', TEAM_COLORS[t]);
+    chip.innerHTML = `<span></span><span class="pts">${g.scores[t]}</span>`;
+    chip.firstChild.textContent = teamLabel(t);
+    sc.appendChild(chip);
+  });
+  const act = $('#round-actions'); act.innerHTML = '';
+  clearInterval(roundTimer);
+  if (!g.gameOver) {
+    const cd = document.createElement('div'); cd.className = 'countdown';
+    let left = 9;
+    cd.textContent = `Próxima rodada em ${left}s`;
+    roundTimer = setInterval(() => { left--; cd.textContent = left > 0 ? `Próxima rodada em ${left}s` : 'Começando…'; if (left <= 0) clearInterval(roundTimer); }, 1000);
+    const b = document.createElement('button'); b.className = 'btn primary'; b.textContent = 'Próxima rodada agora';
+    b.onclick = () => socket.emit('nextRound', {});
+    act.append(b, cd);
+  } else if (isHost()) {
+    const again = document.createElement('button'); again.className = 'btn primary big'; again.textContent = 'Jogar de novo';
+    again.onclick = () => socket.emit('start', { targetScore: g.targetScore }, (r) => !r.ok && toast(r.error));
+    const lobby = document.createElement('button'); lobby.className = 'btn'; lobby.textContent = 'Voltar ao lobby';
+    lobby.onclick = () => socket.emit('backToLobby', {});
+    act.append(again, lobby);
+  } else {
+    const w = document.createElement('p'); w.className = 'hint'; w.textContent = 'Esperando o anfitrião começar outra partida…';
+    const l = document.createElement('button'); l.className = 'btn ghost'; l.textContent = 'Sair da sala'; l.onclick = leaveRoom;
+    act.append(w, l);
+  }
+  modal.classList.remove('hidden');
+}
+
+function confetti() {
+  const colors = ['#f4b63c', '#6cc3ff', '#ff7fa8', '#a6e36a', '#fff'];
+  for (let i = 0; i < 80; i++) {
+    const c = document.createElement('div'); c.className = 'confetti';
+    c.style.left = `${Math.random() * 100}vw`;
+    c.style.background = colors[i % colors.length];
+    c.style.animationDuration = `${2 + Math.random() * 2}s`;
+    c.style.animationDelay = `${Math.random() * 0.8}s`;
+    document.body.appendChild(c);
+    setTimeout(() => c.remove(), 5000);
+  }
+}
+
+// ---------------- menu ----------------
+function closeModals() { $('#menu').classList.add('hidden'); $('#round-modal').classList.add('hidden'); shownRoundKey = null; }
+$('#btn-menu').onclick = () => $('#menu').classList.remove('hidden');
+$$('[data-close-modal]').forEach((b) => (b.onclick = () => $('#menu').classList.add('hidden')));
+$('#menu').addEventListener('click', (e) => e.target.id === 'menu' && $('#menu').classList.add('hidden'));
+$('#menu-copy').onclick = () => copy(inviteUrl(state.code));
+$('#menu-leave').onclick = () => { if (confirm('Sair da sala? Um bot vai jogar no seu lugar.')) leaveRoom(); };
+$('#menu-lobby').onclick = () => { if (confirm('Encerrar a partida para todos?')) { socket.emit('backToLobby', {}); $('#menu').classList.add('hidden'); } };
+const soundBtn = $('#btn-sound');
+const paintSound = () => (soundBtn.textContent = muted ? '🔇' : '🔊');
+paintSound();
+soundBtn.onclick = () => { muted = !muted; store.set('domino.muted', muted); paintSound(); };
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { $('#menu').classList.add('hidden'); if (selected) { selected = null; renderGame(); } }
+});

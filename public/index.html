@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f3b2c" />
+  <title>Dominó com os Amigos</title>
+  <meta name="description" content="Crie uma sala, mande o link e jogue dominó online com seus amigos." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 64'%3E%3Crect x='1' y='1' width='30' height='62' rx='6' fill='%23f7f1e3' stroke='%23222' stroke-width='2'/%3E%3Cline x1='4' y1='32' x2='28' y2='32' stroke='%23222' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='4'/%3E%3Ccircle cx='9' cy='41' r='3.5'/%3E%3Ccircle cx='23' cy='55' r='3.5'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- HOME -->
+  <section id="screen-home" class="screen active">
+    <div class="home-card">
+      <div class="logo" aria-hidden="true">
+        <div class="tile v logo-tile" data-a="6" data-b="6"></div>
+        <div class="tile v logo-tile tilt" data-a="3" data-b="5"></div>
+      </div>
+      <h1>Dominó <span>com os Amigos</span></h1>
+      <p class="sub">Crie uma sala, mande o link e jogue na hora. De 2 a 4 jogadores.</p>
+
+      <div id="invite-banner" class="invite-banner hidden">
+        Você foi convidado para a sala <b id="invite-code"></b>
+      </div>
+
+      <label class="field">
+        <span>Seu nome</span>
+        <input id="name" maxlength="16" placeholder="Como te chamam na mesa?" autocomplete="nickname" />
+      </label>
+
+      <div id="home-create" class="stack">
+        <button id="btn-create" class="btn primary big">Criar sala</button>
+        <div class="divider-text"><span>ou entre numa sala</span></div>
+        <div class="row">
+          <input id="code" class="code-input" maxlength="5" placeholder="CÓDIGO" autocomplete="off" autocapitalize="characters" />
+          <button id="btn-join" class="btn">Entrar</button>
+        </div>
+      </div>
+      <div id="home-invited" class="stack hidden">
+        <button id="btn-join-invite" class="btn primary big">Entrar na sala</button>
+        <button id="btn-cancel-invite" class="btn ghost">Criar minha própria sala</button>
+      </div>
+      <p id="home-error" class="error" role="alert"></p>
+
+      <details class="rules">
+        <summary>Regras da casa</summary>
+        <ul>
+          <li><b>4 jogadores:</b> duplas (quem senta de frente é seu parceiro), sem compra.</li>
+          <li><b>2 ou 3 jogadores:</b> cada um por si, compra no dorme quando não tiver pedra.</li>
+          <li>Na 1ª rodada começa quem tem a carroça de 6. Depois, quem ganhou a rodada anterior.</li>
+          <li>Quem não tem pedra passa a vez automaticamente.</li>
+          <li><b>Pontos da batida:</b> simples 1 · carroça 2 · lá-e-lô 3 · cruzada 4.</li>
+          <li><b>Jogo travado:</b> ganha 1 ponto quem tiver menos pontos na mão.</li>
+        </ul>
+      </details>
+    </div>
+  </section>
+
+  <!-- LOBBY -->
+  <section id="screen-lobby" class="screen">
+    <div class="lobby-card">
+      <header class="lobby-head">
+        <button id="btn-leave-lobby" class="btn ghost small" aria-label="Sair da sala">← Sair</button>
+        <div class="room-code-wrap">
+          <span class="label">Sala</span>
+          <span id="lobby-code" class="room-code"></span>
+        </div>
+        <span></span>
+      </header>
+
+      <div class="invite-box">
+        <p>Mande este link para seus amigos:</p>
+        <div class="link-row">
+          <input id="invite-link" readonly />
+          <button id="btn-copy" class="btn small">Copiar</button>
+        </div>
+        <div class="share-row">
+          <a id="btn-whatsapp" class="btn whatsapp" target="_blank" rel="noopener">WhatsApp</a>
+          <button id="btn-share" class="btn hidden">Compartilhar…</button>
+        </div>
+      </div>
+
+      <h2>Jogadores <span id="lobby-count" class="muted"></span></h2>
+      <p id="lobby-teams-hint" class="hint"></p>
+      <ul id="lobby-seats" class="seats"></ul>
+
+      <div id="host-controls" class="stack">
+        <button id="btn-add-bot" class="btn">+ Adicionar bot</button>
+        <label class="field inline">
+          <span>Partida até</span>
+          <select id="target-score">
+            <option value="3">3 pontos</option>
+            <option value="6" selected>6 pontos</option>
+            <option value="9">9 pontos</option>
+            <option value="12">12 pontos</option>
+          </select>
+        </label>
+        <button id="btn-start" class="btn primary big">Começar partida</button>
+      </div>
+      <p id="guest-wait" class="hint hidden">Esperando quem criou a sala começar a partida…</p>
+      <p id="lobby-error" class="error" role="alert"></p>
+
+      <div class="chat lobby-chat">
+        <ul id="lobby-chat-log" class="chat-log"></ul>
+        <form class="chat-form" data-chat>
+          <input maxlength="120" placeholder="Mandar mensagem…" />
+          <button class="btn small">Enviar</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- GAME -->
+  <section id="screen-game" class="screen">
+    <header class="topbar">
+      <button id="btn-menu" class="icon-btn" aria-label="Menu">☰</button>
+      <div id="scoreboard" class="scoreboard"></div>
+      <div class="top-right">
+        <span id="boneyard" class="boneyard hidden" title="Pedras no dorme"></span>
+        <button id="btn-chat" class="icon-btn" aria-label="Conversa">💬<span id="chat-badge" class="badge hidden"></span></button>
+        <button id="btn-sound" class="icon-btn" aria-label="Som">🔊</button>
+      </div>
+    </header>
+
+    <div class="table">
+      <div class="opponent pos-top" id="opp-top"></div>
+      <div class="opponent pos-left" id="opp-left"></div>
+      <div class="opponent pos-right" id="opp-right"></div>
+      <div id="board" class="board" aria-label="Mesa"></div>
+      <div id="ends-hint" class="ends-hint"></div>
+    </div>
+
+    <div class="me-area">
+      <div id="status" class="status" aria-live="polite"></div>
+      <div id="side-picker" class="side-picker hidden">
+        <button id="pick-left" class="btn">◀ Ponta <b></b></button>
+        <button id="pick-cancel" class="btn ghost small">cancelar</button>
+        <button id="pick-right" class="btn">Ponta <b></b> ▶</button>
+      </div>
+      <div id="hand" class="hand"></div>
+      <button id="btn-draw" class="btn primary hidden">Comprar do dorme</button>
+    </div>
+
+    <div id="toast" class="toast" aria-live="polite"></div>
+
+    <!-- chat drawer -->
+    <aside id="chat-drawer" class="drawer hidden">
+      <div class="drawer-head"><b>Conversa</b><button class="icon-btn" data-close-drawer aria-label="Fechar">✕</button></div>
+      <div class="quick">
+        <button data-quick="👏">👏</button><button data-quick="😂">😂</button><button data-quick="😱">😱</button>
+        <button data-quick="Boa!">Boa!</button><button data-quick="Vai logo!">Vai logo!</button><button data-quick="Tô de olho 👀">👀</button>
+      </div>
+      <ul id="game-chat-log" class="chat-log"></ul>
+      <form class="chat-form" data-chat>
+        <input maxlength="120" placeholder="Mandar mensagem…" />
+        <button class="btn small">Enviar</button>
+      </form>
+    </aside>
+
+    <!-- menu -->
+    <div id="menu" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <h3>Sala <span id="menu-code"></span></h3>
+        <button id="menu-copy" class="btn">Copiar link da sala</button>
+        <button id="menu-lobby" class="btn hidden">Encerrar partida e voltar ao lobby</button>
+        <button id="menu-leave" class="btn danger">Sair da sala</button>
+        <button class="btn ghost" data-close-modal>Fechar</button>
+      </div>
+    </div>
+
+    <!-- fim de rodada / partida -->
+    <div id="round-modal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card wide">
+        <h3 id="round-title"></h3>
+        <p id="round-sub" class="round-sub"></p>
+        <div id="round-hands" class="round-hands"></div>
+        <div id="round-scores" class="round-scores"></div>
+        <div id="round-actions" class="stack"></div>
+      </div>
+    </div>
+  </section>
+
+  <div id="conn" class="conn hidden">Reconectando…</div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="client.js"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "name": "domino-online",
+  "version": "1.0.0",
+  "description": "Dominó multiplayer online: crie uma sala e convide seus amigos.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1"
+  }
+}
