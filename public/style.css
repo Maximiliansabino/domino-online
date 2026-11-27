@@ -147,6 +147,18 @@ h2 { font-family: 'Fredoka', sans-serif; margin: 4px 0 0; font-size: 1.25rem; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #5fe08a; flex: none; }
 .dot.off { background: #888; }
 
+.spectator-box { background: rgba(108,195,255,.12); border: 2px dashed var(--team1); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 8px; text-align: center; }
+.spec-note { margin: 0; font-weight: 800; }
+#btn-watch { align-self: center; }
+.audience { display: flex; flex-direction: column; gap: 8px; }
+.audience .seat { border-left-color: rgba(255,255,255,.2); padding: 6px 10px; }
+.audience .avatar { width: 28px; height: 28px; font-size: .85rem; background: #cfd8dc; }
+.chat-log li .spec { color: var(--team1); }
+.spec-bar { display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--muted); font-weight: 800; font-size: .9rem; text-align: center; }
+.take-seats { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.me-seat { display: flex; align-items: center; gap: 8px; font-weight: 800; padding: 4px 12px; border-radius: 12px; border: 2px solid transparent; }
+.me-seat.turn { border-color: var(--accent); }
+.me-seat .backs { display: flex; gap: 2px; --u: 11px; }
 .chat-log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; font-size: .9rem; }
 .chat-log li { padding: 4px 8px; border-radius: 8px; background: rgba(255,255,255,.05); word-break: break-word; }
 .chat-log li.sys { background: transparent; color: var(--muted); font-style: italic; font-size: .82rem; }
@@ -297,9 +309,9 @@ h2 { font-family: 'Fredoka', sans-serif; margin: 4px 0 0; font-size: 1.25rem; }
 .side-picker b { font-family: 'Fredoka', sans-serif; color: var(--accent); font-size: 1.1rem; }
 
 .toast {
-  position: absolute; top: 70px; left: 50%; translate: -50% -20px; opacity: 0; pointer-events: none;
+  position: fixed; top: 70px; left: 50%; translate: -50% -20px; opacity: 0; pointer-events: none;
   background: rgba(0,0,0,.75); padding: 10px 16px; border-radius: 12px; font-weight: 800;
-  transition: opacity .25s, translate .25s; z-index: 30; max-width: calc(100% - 32px); text-align: center;
+  transition: opacity .25s, translate .25s; z-index: 80; max-width: calc(100% - 32px); text-align: center;
 }
 .toast.show { opacity: 1; translate: -50% 0; }
 

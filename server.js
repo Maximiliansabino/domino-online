@@ -9,6 +9,7 @@ const { chooseMove } = require('./src/bot');
 
 const PORT = process.env.PORT || 3000;
 const MAX_PLAYERS = 4;
+const MAX_SPECTATORS = 20;
 const BOT_DELAY_MS = 1100;
 const OFFLINE_AUTOPLAY_MS = 30000; // jogador desconectado há 30s: o bot joga por ele
 const NEXT_ROUND_MS = 9000;
@@ -34,12 +35,14 @@ function newCode() {
   return code;
 }
 const newToken = () => crypto.randomBytes(16).toString('hex');
+const newPid = () => crypto.randomBytes(4).toString('hex');
 const cleanName = (s) => String(s || '').replace(/[<>]/g, '').trim().slice(0, 16) || 'Jogador';
 
 function createRoom() {
   const room = {
     code: newCode(),
-    seats: [], // {pid, token, name, socketId, online, isBot, offlineSince}
+    seats: [], // jogadores: {pid, token, name, socketId, online, isBot, offlineSince}
+    spectators: [], // plateia: {pid, token, name, socketId, online}
     hostPid: null,
     game: null,
     timers: new Set(),
@@ -50,27 +53,29 @@ function createRoom() {
   return room;
 }
 
-function seatIndex(room, pid) {
-  return room.seats.findIndex((s) => s.pid === pid);
-}
-
-function publicSeats(room) {
-  return room.seats.map((s) => ({ pid: s.pid, name: s.name, online: s.online, isBot: s.isBot }));
-}
+const seatIndex = (room, pid) => room.seats.findIndex((s) => s.pid === pid);
+const specIndex = (room, pid) => room.spectators.findIndex((s) => s.pid === pid);
+const humans = (room) => [...room.seats.filter((s) => !s.isBot), ...room.spectators];
 
 function broadcast(room) {
   room.lastActive = Date.now();
   const base = {
     code: room.code,
     hostPid: room.hostPid,
-    seats: publicSeats(room),
+    seats: room.seats.map((s) => ({ pid: s.pid, name: s.name, online: s.online, isBot: s.isBot, free: !!(s.isBot && s.replacedHuman) })),
+    spectators: room.spectators.map((s) => ({ pid: s.pid, name: s.name, online: s.online })),
     status: room.game ? 'playing' : 'lobby',
     chat: room.chat.slice(-20),
   };
   room.seats.forEach((s, i) => {
     if (!s.socketId) return;
-    io.to(s.socketId).emit('state', { ...base, me: s.pid, game: room.game ? room.game.viewFor(i) : null });
+    io.to(s.socketId).emit('state', { ...base, me: s.pid, role: 'player', game: room.game ? room.game.viewFor(i) : null });
   });
+  if (!room.spectators.length) return;
+  const specGame = room.game ? room.game.viewFor(-1) : null; // não revela nenhuma mão
+  for (const s of room.spectators) {
+    if (s.socketId) io.to(s.socketId).emit('state', { ...base, me: s.pid, role: 'spectator', game: specGame });
+  }
 }
 
 function schedule(room, fn, ms) {
@@ -102,7 +107,7 @@ function tick(room) {
     }, NEXT_ROUND_MS);
     return;
   }
-  if (!room.seats.some((s) => !s.isBot && s.online)) return; // ninguém olhando: pausa
+  if (!humans(room).some((s) => s.online)) return; // ninguém olhando: pausa
   const seat = room.seats[g.turn];
   let delay = null;
   if (seat.isBot) delay = BOT_DELAY_MS;
@@ -121,9 +126,14 @@ function tick(room) {
   }, delay);
 }
 
-function addChat(room, from, text) {
-  room.chat.push({ from, text: String(text).slice(0, 120), at: Date.now() });
+function addChat(room, from, text, spectator = false) {
+  room.chat.push({ from, text: String(text).slice(0, 120), at: Date.now(), spectator });
   if (room.chat.length > 50) room.chat.shift();
+}
+
+function pickNewHost(room) {
+  const next = room.seats.find((x) => !x.isBot && x.online) || room.seats.find((x) => !x.isBot) || room.spectators[0];
+  room.hostPid = next ? next.pid : null;
 }
 
 io.on('connection', (socket) => {
@@ -132,20 +142,22 @@ io.on('connection', (socket) => {
 
   const fail = (cb, error) => typeof cb === 'function' && cb({ ok: false, error });
   const mySeat = () => (room ? seatIndex(room, pid) : -1);
+  const mySpec = () => (room ? specIndex(room, pid) : -1);
+  const me = () => (room ? room.seats[mySeat()] || room.spectators[mySpec()] : null);
 
-  function attach(r, seat) {
+  function attach(r, person) {
     room = r;
-    pid = seat.pid;
-    seat.socketId = socket.id;
-    seat.online = true;
-    seat.offlineSince = null;
+    pid = person.pid;
+    person.socketId = socket.id;
+    person.online = true;
+    person.offlineSince = null;
     socket.join(r.code);
   }
 
   socket.on('create', ({ name } = {}, cb) => {
     if (room) return fail(cb, 'Você já está em uma sala.');
     const r = createRoom();
-    const seat = { pid: newToken().slice(0, 8), token: newToken(), name: cleanName(name), isBot: false };
+    const seat = { pid: newPid(), token: newToken(), name: cleanName(name), isBot: false };
     r.seats.push(seat);
     r.hostPid = seat.pid;
     attach(r, seat);
@@ -153,12 +165,12 @@ io.on('connection', (socket) => {
     broadcast(r);
   });
 
-  socket.on('join', ({ code, name, token } = {}, cb) => {
+  socket.on('join', ({ code, name, token, watch } = {}, cb) => {
     if (room) return fail(cb, 'Você já está em uma sala.');
     const r = rooms.get(String(code || '').toUpperCase().trim());
     if (!r) return fail(cb, 'Sala não encontrada. Confira o código.');
-    // reconexão
-    const existing = token && r.seats.find((s) => !s.isBot && s.token === token);
+    // reconexão (jogador ou espectador)
+    const existing = token && [...r.seats.filter((s) => !s.isBot), ...r.spectators].find((s) => s.token === token);
     if (existing) {
       if (existing.socketId && existing.socketId !== socket.id) io.sockets.sockets.get(existing.socketId)?.disconnect(true);
       attach(r, existing);
@@ -167,40 +179,122 @@ io.on('connection', (socket) => {
       tick(r);
       return;
     }
-    if (r.game) return fail(cb, 'A partida já começou nessa sala.');
-    if (r.seats.length >= MAX_PLAYERS) return fail(cb, 'A sala está cheia (4 jogadores).');
-    const seat = { pid: newToken().slice(0, 8), token: newToken(), name: cleanName(name), isBot: false };
-    r.seats.push(seat);
-    attach(r, seat);
-    addChat(r, null, `${seat.name} entrou na sala.`);
-    cb && cb({ ok: true, code: r.code, token: seat.token });
+    const person = { pid: newPid(), token: newToken(), name: cleanName(name) };
+    // partida em andamento, mesa cheia ou pediu para assistir: vai para a plateia
+    if (watch || r.game || r.seats.length >= MAX_PLAYERS) {
+      if (r.spectators.length >= MAX_SPECTATORS) return fail(cb, 'A plateia desta sala está lotada.');
+      r.spectators.push(person);
+      attach(r, person);
+      addChat(r, null, `${person.name} está assistindo 👀`);
+      const why = r.game ? 'A partida já começou: você está assistindo.' : watch ? 'Você está na plateia.' : 'A mesa está cheia: você está na plateia.';
+      cb && cb({ ok: true, code: r.code, token: person.token, spectator: true, message: why });
+      broadcast(r);
+      return;
+    }
+    person.isBot = false;
+    r.seats.push(person);
+    attach(r, person);
+    addChat(r, null, `${person.name} entrou na sala.`);
+    cb && cb({ ok: true, code: r.code, token: person.token });
     broadcast(r);
   });
 
   const hostOnly = (cb) => {
     if (!room) return fail(cb, 'Você não está em uma sala.'), false;
-    if (room.hostPid !== pid) return fail(cb, 'Só quem criou a sala pode fazer isso.'), false;
+    if (room.hostPid !== pid) return fail(cb, 'Só o anfitrião pode fazer isso.'), false;
     return true;
   };
+
+  // espectador senta à mesa (só no lobby, com lugar vago)
+  socket.on('sit', (_d, cb) => {
+    const i = mySpec();
+    if (i < 0) return fail(cb, 'Você já está na mesa.');
+    if (room.game) return fail(cb, 'Espere a partida acabar para sentar.');
+    if (room.seats.length >= MAX_PLAYERS) return fail(cb, 'A mesa está cheia.');
+    const [s] = room.spectators.splice(i, 1);
+    s.isBot = false;
+    room.seats.push(s);
+    addChat(room, null, `${s.name} sentou para jogar.`);
+    cb && cb({ ok: true });
+    broadcast(room);
+  });
+
+  // espectador assume, no meio da partida, o lugar de alguém que saiu (e virou bot)
+  socket.on('takeSeat', ({ pid: target } = {}, cb) => {
+    const si = mySpec();
+    if (si < 0) return fail(cb, 'Você já está na mesa.');
+    if (!room.game || room.game.gameOver) return fail(cb, 'Não há partida em andamento.');
+    const i = seatIndex(room, target);
+    if (i < 0 || !room.seats[i].isBot || !room.seats[i].replacedHuman) return fail(cb, 'Esse lugar não está livre.');
+    const [s] = room.spectators.splice(si, 1);
+    s.isBot = false;
+    room.seats[i] = s; // herda a mão e a pontuação daquele lugar
+    addChat(room, null, `${s.name} assumiu o lugar vago na mesa.`);
+    cb && cb({ ok: true });
+    broadcast(room);
+    tick(room);
+  });
+
+  // jogador levanta e vai para a plateia (só no lobby)
+  socket.on('watch', (_d, cb) => {
+    const i = mySeat();
+    if (i < 0) return fail(cb, 'Você já está na plateia.');
+    if (room.game) return fail(cb, 'Não dá para levantar no meio da partida.');
+    if (room.spectators.length >= MAX_SPECTATORS) return fail(cb, 'A plateia está lotada.');
+    const [s] = room.seats.splice(i, 1);
+    room.spectators.push(s);
+    addChat(room, null, `${s.name} foi para a plateia.`);
+    cb && cb({ ok: true });
+    broadcast(room);
+  });
 
   socket.on('addBot', (_d, cb) => {
     if (!hostOnly(cb)) return;
     if (room.game) return fail(cb, 'A partida já começou.');
-    if (room.seats.length >= MAX_PLAYERS) return fail(cb, 'A sala está cheia.');
+    if (room.seats.length >= MAX_PLAYERS) return fail(cb, 'A mesa está cheia.');
     const used = new Set(room.seats.map((s) => s.name));
     const name = BOT_NAMES.find((n) => !used.has(n)) || 'Bot';
-    room.seats.push({ pid: newToken().slice(0, 8), token: newToken(), name, isBot: true, online: true });
+    room.seats.push({ pid: newPid(), token: newToken(), name, isBot: true, online: true });
     cb && cb({ ok: true });
     broadcast(room);
   });
 
   socket.on('kick', ({ pid: target } = {}, cb) => {
     if (!hostOnly(cb)) return;
+    if (target === pid) return fail(cb, 'Jogador inválido.');
+    const si = specIndex(room, target);
+    if (si >= 0) {
+      const [s] = room.spectators.splice(si, 1);
+      if (s.socketId) io.to(s.socketId).emit('kicked');
+      cb && cb({ ok: true });
+      return broadcast(room);
+    }
     if (room.game) return fail(cb, 'A partida já começou.');
     const i = seatIndex(room, target);
-    if (i < 0 || target === pid) return fail(cb, 'Jogador inválido.');
+    if (i < 0) return fail(cb, 'Jogador inválido.');
     const [s] = room.seats.splice(i, 1);
     if (s.socketId) io.to(s.socketId).emit('kicked');
+    cb && cb({ ok: true });
+    broadcast(room);
+  });
+
+  // anfitrião manda um jogador da mesa para a plateia (ou um espectador para a mesa)
+  socket.on('move', ({ pid: target } = {}, cb) => {
+    if (!hostOnly(cb)) return;
+    if (room.game) return fail(cb, 'A partida já começou.');
+    const si = specIndex(room, target);
+    if (si >= 0) {
+      if (room.seats.length >= MAX_PLAYERS) return fail(cb, 'A mesa está cheia.');
+      const [s] = room.spectators.splice(si, 1);
+      s.isBot = false;
+      room.seats.push(s);
+    } else {
+      const i = seatIndex(room, target);
+      if (i < 0) return fail(cb, 'Jogador inválido.');
+      const [s] = room.seats.splice(i, 1);
+      if (s.isBot) return cb && cb({ ok: true }), broadcast(room); // bot não assiste: só sai
+      room.spectators.push(s);
+    }
     cb && cb({ ok: true });
     broadcast(room);
   });
@@ -220,7 +314,7 @@ io.on('connection', (socket) => {
   socket.on('start', ({ targetScore } = {}, cb) => {
     if (!hostOnly(cb)) return;
     if (room.game && !room.game.gameOver) return fail(cb, 'A partida já está em andamento.');
-    if (room.seats.length < 2) return fail(cb, 'Precisa de pelo menos 2 jogadores (convide alguém ou adicione um bot).');
+    if (room.seats.length < 2) return fail(cb, 'Precisa de pelo menos 2 jogadores na mesa (convide alguém ou adicione um bot).');
     const ts = [3, 6, 9, 12].includes(Number(targetScore)) ? Number(targetScore) : 6;
     room.game = new DominoGame(room.seats.length, { targetScore: ts });
     addChat(room, null, 'A partida começou! Boa sorte.');
@@ -233,15 +327,16 @@ io.on('connection', (socket) => {
     if (!hostOnly(cb)) return;
     clearTimers(room);
     room.game = null;
-    // remove jogadores que saíram de vez
-    room.seats = room.seats.filter((s) => s.isBot || s.online);
+    // quem saiu durante a partida (virou bot) libera o lugar; offline sai da lista
+    room.seats = room.seats.filter((s) => (s.isBot ? !s.replacedHuman : s.online));
+    room.spectators = room.spectators.filter((s) => s.online);
     cb && cb({ ok: true });
     broadcast(room);
   });
 
   socket.on('play', ({ id, side } = {}, cb) => {
     const i = mySeat();
-    if (i < 0 || !room.game) return fail(cb, 'Nenhuma partida em andamento.');
+    if (i < 0 || !room.game) return fail(cb, mySpec() >= 0 ? 'Você está assistindo.' : 'Nenhuma partida em andamento.');
     const r = room.game.play(i, String(id), side === 'R' ? 'R' : 'L');
     if (!r.ok) return fail(cb, r.error);
     cb && cb({ ok: true });
@@ -251,7 +346,7 @@ io.on('connection', (socket) => {
 
   socket.on('draw', (_d, cb) => {
     const i = mySeat();
-    if (i < 0 || !room.game) return fail(cb, 'Nenhuma partida em andamento.');
+    if (i < 0 || !room.game) return fail(cb, mySpec() >= 0 ? 'Você está assistindo.' : 'Nenhuma partida em andamento.');
     const r = room.game.draw(i);
     if (!r.ok) return fail(cb, r.error);
     cb && cb({ ok: true });
@@ -260,7 +355,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('nextRound', (_d, cb) => {
-    if (!room || !room.game) return fail(cb, 'Nenhuma partida.');
+    if (mySeat() < 0 || !room.game) return fail(cb, 'Só quem está jogando pode adiantar a rodada.');
     const r = room.game.nextRound();
     if (!r.ok) return fail(cb, r.error);
     cb && cb({ ok: true });
@@ -269,38 +364,42 @@ io.on('connection', (socket) => {
   });
 
   socket.on('chat', ({ text } = {}) => {
-    const i = mySeat();
-    if (i < 0) return;
+    const p = me();
+    if (!p) return;
     const t = String(text || '').trim();
     if (!t) return;
-    addChat(room, room.seats[i].name, t);
+    addChat(room, p.name, t, mySpec() >= 0);
     broadcast(room);
   });
 
   socket.on('leave', (_d, cb) => {
     if (!room) return cb && cb({ ok: true });
     const r = room;
+    const si = mySpec();
     const i = mySeat();
-    if (i >= 0) {
+    if (si >= 0) {
+      const [s] = r.spectators.splice(si, 1);
+      addChat(r, null, `${s.name} saiu da plateia.`);
+    } else if (i >= 0) {
       const s = r.seats[i];
       if (r.game && !r.game.gameOver) {
         // durante a partida o assento vira bot
+        addChat(r, null, `${s.name} saiu; um bot assumiu o lugar.`);
         s.isBot = true;
+        s.replacedHuman = true;
         s.socketId = null;
+        s.online = true;
         s.name = `${s.name} (bot)`;
       } else {
         r.seats.splice(i, 1);
-      }
-      addChat(r, null, `${s.name.replace(' (bot)', '')} saiu da sala.`);
-      if (r.hostPid === s.pid) {
-        const next = r.seats.find((x) => !x.isBot);
-        r.hostPid = next ? next.pid : null;
+        addChat(r, null, `${s.name} saiu da sala.`);
       }
     }
+    if (r.hostPid === pid) pickNewHost(r);
     socket.leave(r.code);
     room = null;
     pid = null;
-    if (!r.seats.some((s) => !s.isBot)) {
+    if (!humans(r).length) {
       clearTimers(r);
       rooms.delete(r.code);
     } else {
@@ -312,13 +411,11 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     if (!room) return;
-    const i = mySeat();
-    if (i < 0) return;
-    const s = room.seats[i];
-    if (s.socketId !== socket.id) return;
-    s.online = false;
-    s.socketId = null;
-    s.offlineSince = Date.now();
+    const p = me();
+    if (!p || p.socketId !== socket.id) return;
+    p.online = false;
+    p.socketId = null;
+    p.offlineSince = Date.now();
     broadcast(room);
     tick(room);
   });
@@ -328,8 +425,7 @@ io.on('connection', (socket) => {
 setInterval(() => {
   const now = Date.now();
   for (const [code, r] of rooms) {
-    const anyone = r.seats.some((s) => !s.isBot && s.online);
-    if (!anyone && now - r.lastActive > ROOM_IDLE_MS) {
+    if (!humans(r).some((s) => s.online) && now - r.lastActive > ROOM_IDLE_MS) {
       clearTimers(r);
       rooms.delete(code);
     }

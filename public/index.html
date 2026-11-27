@@ -42,6 +42,7 @@
       </div>
       <div id="home-invited" class="stack hidden">
         <button id="btn-join-invite" class="btn primary big">Entrar na sala</button>
+        <button id="btn-watch-invite" class="btn">👀 Só assistir</button>
         <button id="btn-cancel-invite" class="btn ghost">Criar minha própria sala</button>
       </div>
       <p id="home-error" class="error" role="alert"></p>
@@ -88,6 +89,17 @@
       <p id="lobby-teams-hint" class="hint"></p>
       <ul id="lobby-seats" class="seats"></ul>
 
+      <div id="spectator-box" class="spectator-box hidden">
+        <p class="spec-note">👀 Você está na plateia.</p>
+        <button id="btn-sit" class="btn primary">Sentar para jogar</button>
+      </div>
+      <button id="btn-watch" class="btn ghost small">Levantar e assistir</button>
+
+      <div id="audience" class="audience hidden">
+        <h2>Plateia <span id="audience-count" class="muted"></span></h2>
+        <ul id="audience-list" class="seats"></ul>
+      </div>
+
       <div id="host-controls" class="stack">
         <button id="btn-add-bot" class="btn">+ Adicionar bot</button>
         <label class="field inline">
@@ -120,6 +132,7 @@
       <button id="btn-menu" class="icon-btn" aria-label="Menu">☰</button>
       <div id="scoreboard" class="scoreboard"></div>
       <div class="top-right">
+        <span id="viewers" class="boneyard hidden" title="Pessoas assistindo"></span>
         <span id="boneyard" class="boneyard hidden" title="Pedras no dorme"></span>
         <button id="btn-chat" class="icon-btn" aria-label="Conversa">💬<span id="chat-badge" class="badge hidden"></span></button>
         <button id="btn-sound" class="icon-btn" aria-label="Som">🔊</button>
@@ -142,10 +155,12 @@
         <button id="pick-right" class="btn">Ponta <b></b> ▶</button>
       </div>
       <div id="hand" class="hand"></div>
+      <div id="spec-bar" class="spec-bar hidden">
+        <span>👀 Assistindo — as pedras de cada um ficam escondidas</span>
+        <div id="take-seats" class="take-seats"></div>
+      </div>
       <button id="btn-draw" class="btn primary hidden">Comprar do dorme</button>
     </div>
-
-    <div id="toast" class="toast" aria-live="polite"></div>
 
     <!-- chat drawer -->
     <aside id="chat-drawer" class="drawer hidden">
@@ -184,6 +199,7 @@
     </div>
   </section>
 
+  <div id="toast" class="toast" aria-live="polite"></div>
   <div id="conn" class="conn hidden">Reconectando…</div>
 
   <script src="/socket.io/socket.io.js"></script>

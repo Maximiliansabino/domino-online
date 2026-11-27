@@ -7,6 +7,7 @@ com até 4 pessoas. Funciona no celular e no computador.
   (nenhum jogador vê a mão do outro).
 - **Salas** com código e link de convite (copiar, WhatsApp, compartilhar), bots para
   completar a mesa, chat e reações rápidas.
+- **Plateia**: quem entra com a partida rolando (ou com a mesa cheia, ou clicando "Só assistir") fica assistindo ao vivo, sem ver as pedras de ninguém. Pode conversar no chat, sentar quando vagar um lugar no lobby ou assumir no meio da partida o lugar de quem saiu.
 - **Reconexão**: recarregar a página volta para o mesmo lugar. Quem cai por mais de 30s tem a
   vez jogada por um bot até voltar.
 
